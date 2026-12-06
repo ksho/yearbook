@@ -12,6 +12,13 @@ import { fileName, listAlbum, spreadSample } from '../lib/photos';
 
 const ALBUMS = [
   {
+    year: 2026,
+    description: [
+      // TODO: write the 2026 description before this merges -- not shipping until 12/31/26.
+      `2026 description coming soon.`,
+    ]
+  },
+  {
     year: 2025,
     description: [
       `2025 was a full one -- there were tee-ball games, ER visits, date nights, work successes, weekend mornings at the Navy Yard, and roof hangs. We've found the routine, and at the same time do our best to break out of it and look around.`,
