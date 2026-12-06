@@ -114,7 +114,7 @@ const Album = ({ data: images, year, photos, avifMinWidth }: IAlbumProps) => {
   );
 
   const toggleTheme = () => {
-    theme == THEMES.LIGHT.name ? setTheme(THEMES.DARK.name) : setTheme(THEMES.LIGHT.name);
+    setTheme(theme == THEMES.LIGHT.name ? THEMES.DARK.name : THEMES.LIGHT.name);
   }
 
   // Reveals enough of the grid to reach `index` and parks that photo under the header.
@@ -234,6 +234,9 @@ const Album = ({ data: images, year, photos, avifMinWidth }: IAlbumProps) => {
     if (index < 0) return;
 
     scrollToPhoto(index);
+    // The fragment never reaches the server, so this can't be initial state without a
+    // hydration mismatch: it has to be read after mount, and then the lightbox opened.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setLightboxIndex(index);
     setLightboxOpen(true);
     // Only on first paint -- later hash writes come from the lightbox itself.

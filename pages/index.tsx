@@ -239,7 +239,7 @@ function Home({ previews }: IHomeProps) {
   const [layout, setLayout] = useState<PreviewLayout>(LAYOUTS.GRID);
 
   const toggleTheme = () => {
-    theme == THEMES.LIGHT.name ? setTheme(THEMES.DARK.name) : setTheme(THEMES.LIGHT.name);
+    setTheme(theme == THEMES.LIGHT.name ? THEMES.DARK.name : THEMES.LIGHT.name);
   }
 
   const toggleLayout = () => {
