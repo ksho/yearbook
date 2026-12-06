@@ -1,8 +1,6 @@
-import React, { Component } from 'react';
+import React from 'react';
 
 import styled from 'styled-components';
-
-type TParams =  { id: string };
 
 interface IOwnProps {
     src: string,
@@ -16,7 +14,7 @@ interface IOwnState {
 export default class LazyImage extends React.Component<IOwnProps, IOwnState> {
     // state = { src: null };
 
-    constructor (props: any) {
+    constructor (props: IOwnProps) {
       super(props);
       this.state = {
         loadedSrc: "",
