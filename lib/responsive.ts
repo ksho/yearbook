@@ -46,6 +46,20 @@ export function indexPhotos(manifest: AlbumManifest | null): PhotoIndex {
 export const tierUrl = (year: string, tier: number, name: string, format: string) =>
   assetUrl(prefixed(`${year}/${tier}px/${name}.${format}`))
 
+// The home page's micro grid tiles are 34x24 CSS px; see the 120 entry in WIDTHS in
+// scripts/derive-sizes.mjs for why this number and not a smaller one.
+export const THUMB_TIER = 120
+
+// Album keys look like 'v2/2025/200px/20250102-202907-9243.webp'. Only a still in the
+// 200px folder has a sibling in the thumb tier -- clips live under video/webp and never
+// entered the ladder -- so anything else gets null and the caller keeps its own URL.
+const STILL_KEY_RE = /(\d{4})\/200px\/([^/]+)\.webp$/
+
+export function thumbUrl(key: string): string | null {
+  const match = STILL_KEY_RE.exec(key)
+  return match ? tierUrl(match[1], THUMB_TIER, match[2], 'webp') : null
+}
+
 export function srcSetFor(
   year: string,
   photo: PhotoMeta,

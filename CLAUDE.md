@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This is a Next.js photo yearbook application that displays annual photo collections. Photos are stored in AWS S3 (bucket: `yearbook-assets`, under the `v2/` prefix) as a responsive size ladder -- 200 to 3000px, WebP and AVIF -- generated at upload time by `scripts/derive-sizes.mjs`, and the browser picks the size and format for each device. Video clips are stored alongside them at a single size. The app features infinite scroll loading, a lightbox for full-size viewing, and light/dark theme switching.
+This is a Next.js photo yearbook application that displays annual photo collections. Photos are stored in AWS S3 (bucket: `yearbook-assets`, under the `v2/` prefix) as a responsive size ladder -- 120 to 3000px, WebP and AVIF -- generated at upload time by `scripts/derive-sizes.mjs`, and the browser picks the size and format for each device. Video clips are stored alongside them at a single size. The app features infinite scroll loading, a lightbox for full-size viewing, and light/dark theme switching.
 
 The whole site sits behind a shared passphrase -- see **Passphrase gate** below.
 
@@ -34,11 +34,16 @@ below use `2026`.
 caffeinate -i npm run derive-sizes -- "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/2026"
 ```
 
-Writes `{width}px/` folders for 200/400/800/1200/1600/2000/3000 next to `originals/`, each
-holding a `.webp` and (from 400px up) an `.avif` per photo, plus a `manifest.json` with each
-file's real dimensions. Tiers bound the **longest edge**, matching the Lightroom presets, and
-tiers larger than the source are skipped rather than upscaled. EXIF is kept; only the embedded
-thumbnail Lightroom writes is stripped. Run with no arguments for every flag.
+Writes `{width}px/` folders for 120/200/400/800/1200/1600/2000/3000 next to `originals/`,
+each holding a `.webp` and (from 400px up) an `.avif` per photo, plus a `manifest.json` with
+each file's real dimensions. Tiers bound the **longest edge**, matching the Lightroom presets,
+and tiers larger than the source are skipped rather than upscaled. EXIF is kept from 200px up,
+minus the embedded thumbnail Lightroom writes; the 120px tier carries none, since it would be a
+fifth of the file. Run with no arguments for every flag.
+
+Adding a width to the ladder only needs a plain re-run: every existing output is fresh, so it
+writes just the new tier and rewrites the manifest. Then upload as below -- the sync picks up
+the new folder and the manifest goes up separately as always.
 
 It is resumable -- outputs newer than their original are skipped, so a re-run after one
 re-edit regenerates one photo. Use `--force` to rebuild everything, which is needed after
@@ -62,7 +67,7 @@ empty: the export folder has no `v2/` level. Only years present locally will ren
 **3. Upload**
 
 ```bash
-aws s3 sync "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/2026" s3://yearbook-assets/v2/2026/ --profile default --acl public-read --exclude "*" --include "*.webp" --include "*.avif" --exclude "originals/*" --exclude "video/*"
+aws s3 sync "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/2026" s3://yearbook-assets/v2/2026/ --profile default --acl public-read --exclude "*" --include "[0-9]*px/*.webp" --include "[0-9]*px/*.avif"
 ```
 
 ```bash
@@ -79,16 +84,19 @@ Every part of that is load-bearing:
 
 - **`--acl public-read` is required.** Objects are public through an `AllUsers: READ` ACL, not
   a bucket policy. Without it the files upload private and CloudFront returns 403.
-- **Filter order matters -- the last match wins.** The `originals/*` exclude has to come after
-  the includes, or the full-size originals upload too, and become publicly fetchable.
-- **`video/*` is excluded** because local video folders hold the raw `.mov` sources next to
-  each served clip. Clips go up separately (below).
+- **The filter is an allowlist: only `.webp`/`.avif` inside a top-level `{width}px/` folder.**
+  Everything else in the year folder stays local -- `originals/` (full-size, and public once
+  uploaded), `video/` (raw `.mov` sources next to each clip; clips go up separately, below),
+  and any backup folder. It replaced a blocklist (`--include "*.webp"` minus `originals/*` and
+  `video/*`) that let a local `2026/bak/` copy of the whole ladder, 1.66 GB, go up public in
+  December 2026. AWS matches `*` across `/`, which is why the pattern starts with `[0-9]`:
+  `bak/200px/x.webp` begins with a letter and fails it.
 - **No `--size-only`.** Plain `sync` uploads anything whose local copy is newer than the S3
   object, so a re-edited photo propagates while untouched files are skipped. A re-edit keeps
   its filename, so invalidate afterwards -- see **Asset delivery**.
-- **Never run `sync --delete` against the bucket root.** With `--include "*.webp"` in the
-  filter, every WebP under `v2/` that is not in the local folder counts as extra and gets
-  deleted -- which is most of what the site serves, clips included.
+- **Never run `sync --delete` against the bucket root.** Every WebP under `v2/` that is not in
+  the local folder and matches the filter counts as extra and gets deleted -- which is most of
+  what the site serves.
 
 A new year needs no invalidation: its paths were never cached. To check the photos went up
 public and the manifest did not -- expect `200`, then `403`:
@@ -179,6 +187,12 @@ What a rate limiter would actually protect is the Vercel invoice, if someone ham
 - Landing page listing all years with descriptions
 - Each year's data is hardcoded in the `ALBUMS` array
 - Links to individual album pages at `/album/[year]`
+- Previews each year as a filmstrip (8 tiles, 100x72) or a micro grid (72 tiles, 34x24, the
+  default). The strip loads the 200px tier. The grid loads the 120px tier, which exists for
+  that tile size, via `thumbUrl()` in `lib/responsive.ts`, and falls back to 200px for any tile
+  whose 120px file is missing. So the code can ship before a year's 120px tier is uploaded
+- Both previews sample stills only. A clip has no small size, so one sampled clip would load its
+  whole 5-8 MB animation into a 34px tile
 
 **Album Page** (`pages/album/[aid].tsx`):
 - Dynamic route for viewing photos/videos from a specific year

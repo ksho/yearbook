@@ -69,7 +69,15 @@ const ExifReader = require('exifreader')
 //
 // 1000px is deliberately absent: it exists only for the pre-2014 years and is
 // redundant with 800/1200 going forward. Nothing deletes it, it just stops growing.
-const WIDTHS = [200, 400, 800, 1200, 1600, 2000, 3000]
+//
+// 120 is for the home page's micro grid, whose tiles are 34x24 CSS px (28x20 on a
+// phone). object-fit: cover means a portrait in one of those landscape tiles has to fill
+// its full width, so a 2x screen needs a longest edge of ~102 and a 3x phone ~126; 120
+// covers the first and is near enough on the second. Measured over 60 photos it averages
+// 3.6 KB against 8 KB at 200, and the grid loads 72 of them per year. Anything smaller --
+// 64 or 40 -- is visibly soft on any retina screen. Nothing in the album grid renders
+// this small, so the browser never picks it there.
+const WIDTHS = [120, 200, 400, 800, 1200, 1600, 2000, 3000]
 
 // Both formats go in the same folder so a <picture> element can swap extensions and
 // getImageUrlBySize() keeps working unchanged for the .webp fallback.
@@ -146,6 +154,13 @@ const ANIMATED_FORMATS = ['webp']
 // photos are already sharp and it only adds bytes.
 const SHARPEN_AT_OR_BELOW = 800
 const SHARPEN = { sigma: 0.6 }
+
+// Tiers below this width carry no EXIF, whatever --exif says. Nobody reads camera data
+// off a 34px thumbnail, and even with the embedded preview stripped the block is ~0.8 KB:
+// a fifth of a 120px file. Rotation is already baked into the pixels by then, so dropping
+// the orientation tag along with the rest changes nothing. The ICC profile is separate
+// and still carried -- see keepIcc.
+const EXIF_MIN_WIDTH = 200
 
 // Guards against a decompression bomb in the source folder. 500 MP is far above any real
 // camera and far below anything that would exhaust memory.
@@ -471,7 +486,7 @@ async function processPhoto(opts, sourceDir, outDir, entry) {
       format,
       outPath,
       animated,
-      exifMode: opts.exif,
+      exifMode: width < EXIF_MIN_WIDTH ? 'none' : opts.exif,
       exifDict,
       firstFrameOnly,
       keepIcc: source.keepIcc,
