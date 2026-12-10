@@ -5,7 +5,7 @@ import path from 'path'
 
 export default function handler(
   req: NextApiRequest,
-  res: NextApiResponse<any>
+  res: NextApiResponse<string[]>
 ) {
   const dirRelativeToPublicFolder = 'images/photos/2021';
 

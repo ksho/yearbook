@@ -9,6 +9,7 @@ import Link from 'next/link';
 import { Header, LightSwitch, MainContent, MainContentWrapper, TopBar } from '../components/SharedComponents';
 import { assetUrl } from '../AssetConfig';
 import { fileName, listAlbum, spreadSample } from '../lib/photos';
+import { thumbUrl } from '../lib/responsive';
 
 const ALBUMS = [
   {
@@ -157,7 +158,10 @@ export async function getServerSideProps() {
       const year = String(album.year);
 
       try {
-        const keys = await listAlbum(year);
+        // Stills only. A clip has no small size -- it is one animated file, 5-8 MB on
+        // average and up to 16 MB -- so a single one sampled into the grid would outweigh
+        // the other 71 tiles several times over, all to play in a 34px square.
+        const keys = (await listAlbum(year)).filter((key) => !key.includes('/video/'));
         return [
           year,
           { strip: spreadSample(keys, STRIP_COUNT), grid: spreadSample(keys, GRID_COUNT) },
@@ -197,6 +201,9 @@ const TILE_SIZES = {
 interface ITileProps {
   href: string,
   src: string,
+  // Where to go if `src` fails. The grid asks for the 120px tier, which a year only has once
+  // it has been regenerated and re-uploaded; until then the 200px file is always there.
+  fallbackSrc?: string,
   label: string,
   layout: PreviewLayout,
   // Staggers the shimmer across the row so it reads as a sweep rather than one flat pulse.
@@ -205,16 +212,30 @@ interface ITileProps {
 
 // A single preview thumbnail. Shimmers in place until its photo paints over it -- a year's
 // worth of grid tiles is ~70 lazy requests, so they arrive in a trickle rather than at once.
-function PreviewTile({ href, src, label, layout, index }: ITileProps) {
+function PreviewTile({ href, src, fallbackSrc, label, layout, index }: ITileProps) {
   const [loaded, setLoaded] = useState(false);
+  const [currentSrc, setCurrentSrc] = useState(src);
   const imgRef = useRef<HTMLImageElement>(null);
   const size = TILE_SIZES[layout];
 
+  // A photo that 404s should stop shimmering too -- it is done, just empty. Unless there is
+  // a fallback left to try, in which case try it.
+  const onError = () => {
+    if (fallbackSrc && currentSrc !== fallbackSrc) setCurrentSrc(fallbackSrc);
+    else setLoaded(true);
+  };
+
   // A cached photo -- or one the server-rendered markup finished fetching before React
   // hydrated -- has already fired its load event by the time onLoad is attached, and would
-  // otherwise shimmer forever underneath a perfectly good picture.
+  // otherwise shimmer forever underneath a perfectly good picture. `complete` is also true
+  // for one that already failed, which is told apart by having no pixels.
   useEffect(() => {
-    if (imgRef.current?.complete) setLoaded(true);
+    const img = imgRef.current;
+    if (!img?.complete) return;
+    if (img.naturalWidth > 0) setLoaded(true);
+    else onError();
+    // Mount only: this is catching events that fired before hydration, nothing later.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return (
@@ -226,14 +247,13 @@ function PreviewTile({ href, src, label, layout, index }: ITileProps) {
     >
       <Thumb
         ref={imgRef}
-        src={src}
+        src={currentSrc}
         width={size.width}
         height={size.height}
         loading="lazy"
         alt=""
         onLoad={() => setLoaded(true)}
-        // A photo that 404s should stop shimmering too -- it is done, just empty.
-        onError={() => setLoaded(true)}
+        onError={onError}
       />
     </Tile>
   );
@@ -246,7 +266,7 @@ function Home({ previews }: IHomeProps) {
   const [layout, setLayout] = useState<PreviewLayout>(LAYOUTS.GRID);
 
   const toggleTheme = () => {
-    theme == THEMES.LIGHT.name ? setTheme(THEMES.DARK.name) : setTheme(THEMES.LIGHT.name);
+    setTheme(theme == THEMES.LIGHT.name ? THEMES.DARK.name : THEMES.LIGHT.name);
   }
 
   const toggleLayout = () => {
@@ -289,10 +309,16 @@ function Home({ previews }: IHomeProps) {
                       <PreviewBox>
                         {preview[layout].map((key, index) => (
                           <PreviewTile
-                            key={key}
+                            // Includes the layout so switching remounts the tile: the two
+                            // layouts ask for different sizes of the same photo, and a
+                            // reused tile would keep the src it started with.
+                            key={`${layout}:${key}`}
                             index={index}
                             layout={layout}
-                            src={assetUrl(key)}
+                            // The strip's 100x72 tiles want the 200px file on a retina
+                            // screen; the grid's 34x24 ones only need the thumb tier.
+                            src={(layout === LAYOUTS.GRID && thumbUrl(key)) || assetUrl(key)}
+                            fallbackSrc={assetUrl(key)}
                             href={`/album/${a.year}/#photo=${encodeURIComponent(photoSlug(key))}`}
                             label={`Open ${a.year} at this photo`}
                           />
@@ -466,7 +492,7 @@ const PreviewGrid = styled.div`
     }
 `;
 
-/* Fills whichever tile it lands in, so one thumbnail serves both layouts. */
+/* Fills whichever tile it lands in. The layouts load different sizes, but the same rules. */
 const Thumb = styled.img`
     width: 100%;
     height: 100%;
