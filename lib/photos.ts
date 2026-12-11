@@ -1,12 +1,12 @@
 import { GetObjectCommand, S3Client, paginateListObjectsV2 } from '@aws-sdk/client-s3'
 
 import { prefixed } from '../AssetConfig'
-import { AlbumManifest } from './responsive'
+import { AlbumManifest, ClipManifest } from './responsive'
 
 // Shared S3 access + filename parsing. Both the album page and the home page
 // preview strips read through here so there is one definition of "what is in a year".
 
-const SUPPORTED_FILES = ['jpg', 'gif', 'webp']
+const SUPPORTED_FILES = ['jpg', 'gif', 'webp', 'mp4']
 const BUCKET = 'yearbook-assets'
 
 const s3 = new S3Client({
@@ -76,7 +76,7 @@ export const fileName = (key: string) => key.split('/').pop() ?? key
 // Returns null for any year that has not been regenerated yet -- most of them, at the time
 // of writing -- and the grid falls back to the single-size <img> it has always rendered.
 // A missing manifest must never be an error: it is the normal state for an old album.
-const manifestCache = new Map<string, { at: number; manifest: AlbumManifest | null }>()
+const manifestCache = new Map<string, { at: number; manifest: unknown }>()
 
 // A year that has not been through derive-sizes.mjs: NoSuchKey from S3, ENOENT from a local
 // preview folder. The only manifest failure that is expected, and so the only one not logged.
@@ -85,13 +85,17 @@ function isMissingManifest(error: unknown): boolean {
   return name === 'NoSuchKey' || code === 'ENOENT'
 }
 
-export async function loadManifest(year: string): Promise<AlbumManifest | null> {
-  const hit = manifestCache.get(year)
+// Reads one private per-year JSON sidecar, `{year}/{path}`, through the same cache and with
+// the same failure rule as every other: missing is silent, anything else is logged.
+async function loadSidecar<T>(year: string, path: string, label: string): Promise<T | null> {
+  const cacheKey = `${year}/${path}`
+  const hit = manifestCache.get(cacheKey)
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
-    return hit.manifest
+    return hit.manifest as T | null
   }
 
-  let manifest: AlbumManifest | null = null
+  let manifest: T | null = null
+  const key = prefixed(`${year}/${path}`)
 
   // Local escape hatch: point YEARBOOK_MANIFEST_DIR at the folder derive-sizes.mjs wrote
   // and the album reads the manifest off disk instead of S3, so a year can be checked
@@ -101,17 +105,12 @@ export async function loadManifest(year: string): Promise<AlbumManifest | null> 
   try {
     if (localDir) {
       const { readFile } = await import('node:fs/promises')
-      const body = await readFile(`${localDir}/${prefixed(`${year}/manifest.json`)}`, 'utf8')
-      manifest = JSON.parse(body) as AlbumManifest
-      manifestCache.set(year, { at: Date.now(), manifest })
-      return manifest
+      manifest = JSON.parse(await readFile(`${localDir}/${key}`, 'utf8')) as T
+    } else {
+      const response = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: key }))
+      const body = await response.Body?.transformToString()
+      if (body) manifest = JSON.parse(body) as T
     }
-
-    const response = await s3.send(
-      new GetObjectCommand({ Bucket: BUCKET, Key: prefixed(`${year}/manifest.json`) })
-    )
-    const body = await response.Body?.transformToString()
-    if (body) manifest = JSON.parse(body) as AlbumManifest
   } catch (error) {
     // Anything else still degrades to the old rendering rather than taking the album down --
     // but it is logged, because unlike a missing manifest it is never the normal state.
@@ -122,18 +121,30 @@ export async function loadManifest(year: string): Promise<AlbumManifest | null> 
     // one. The album still renders, on the fallback path, which for 2014-2022 asks for a
     // 1000px tier that v2/ does not have. Without this line the first sign is broken tiles.
     if (!isMissingManifest(error)) {
-      console.error(`manifest for ${year} could not be read; rendering without it:`, error)
+      console.error(`${label} for ${year} could not be read; rendering without it:`, error)
     }
     manifest = null
   }
 
-  manifestCache.set(year, { at: Date.now(), manifest })
+  manifestCache.set(cacheKey, { at: Date.now(), manifest })
   return manifest
 }
 
+export function loadManifest(year: string): Promise<AlbumManifest | null> {
+  return loadSidecar<AlbumManifest>(year, 'manifest.json', 'manifest')
+}
+
+// The clip manifest, written by scripts/derive-clips.mjs. Private for the same reason as the
+// photo one, and absent -- silently -- for any year whose clips are still animated WebP,
+// which then render the old way, as a single <img>.
+export function loadClipManifest(year: string): Promise<ClipManifest | null> {
+  return loadSidecar<ClipManifest>(year, 'video/manifest.json', 'clip manifest')
+}
+
 // Sorts by filename only -- keys are timestamp-prefixed, so this is chronological.
-// Photos live in {year}/200px and videos in {year}/video/webp, and interleaving them
-// by name puts a clip in the middle of the day it was shot.
+// Photos live in {year}/200px and clips in {year}/video/full/800px (or, before a year's clips
+// were re-encoded, {year}/video/webp), and interleaving them by name puts a clip in the
+// middle of the day it was shot.
 function byFileName(a: string, b: string) {
   const aName = fileName(a)
   const bName = fileName(b)
@@ -176,13 +187,23 @@ export async function listAlbum(year: string): Promise<string[]> {
     return hit.keys
   }
 
-  const [photos, videos] = await Promise.all([
+  const [photos, mp4s, webps] = await Promise.all([
     listLocalOrRemote(`${year}/200px`),
+    listLocalOrRemote(`${year}/video/full/800px`),
     listLocalOrRemote(`${year}/video/webp`),
   ])
 
-  // Only the stills are deduplicated. Clips live under their own prefix and are not
-  // reissued in a second format, so there is nothing there to collapse.
+  // A year's clips come from one place or the other, never both. Once any MP4 exists the
+  // old animated WebPs are ignored wholesale: their names carry the old recipe's suffix
+  // (20220911-105347_40) while the MP4s are named after the originals (20220911-105347), and
+  // a clip whose original was trimmed or renamed would not match at all. Switching per year
+  // needs no names to line up, and leaves the old files in place as a rollback until
+  // video/webp/ is deleted. full/800px is the anchor: written for every clip, and
+  // unlike a loop folder it does not depend on which loop length is served.
+  //
+  // Only the stills are deduplicated. Clips are not reissued in a second format within
+  // either folder, so there is nothing there to collapse.
+  const videos = mp4s.length ? mp4s : webps
   const keys = videos.concat(preferBestFormat(photos)).sort(byFileName)
   cache.set(year, { at: Date.now(), keys })
 
@@ -190,7 +211,8 @@ export async function listAlbum(year: string): Promise<string[]> {
 }
 
 // Every key across all 15 years is named YYYYMMDD-... -- both the stills
-// (20250102-202907-9243.webp) and the clips (20250301-IMG_1286-...webp).
+// (20250102-202907-9243.webp) and the clips (20250301-IMG_1286-...webp or .mp4).
+// derive-clips.mjs refuses a source without the prefix for exactly this reason.
 const DATE_RE = /^(\d{4})(\d{2})(\d{2})/
 
 export function keyDate(key: string): { year: number; month: number; day: number } | null {

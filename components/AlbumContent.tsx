@@ -1,8 +1,20 @@
-import React, { Component } from 'react';
+import React, { Component, useEffect, useRef } from 'react';
 
-import styled from 'styled-components';
+import styled, { css } from 'styled-components';
 import { assetUrl } from '../AssetConfig';
-import { fallbackSrc, PhotoIndex, photoSlug, sizesFor, srcSetFor } from '../lib/responsive';
+import {
+  ClipIndex,
+  ClipMeta,
+  clipTierFor,
+  clipUrl,
+  fallbackSrc,
+  PhotoIndex,
+  photoSlug,
+  posterFallback,
+  posterSrcSet,
+  sizesFor,
+  srcSetFor,
+} from '../lib/responsive';
 // import LazyImage from './LazyImage';
 
 const BATCH_SIZE = 15;
@@ -33,6 +45,9 @@ interface IOwnProps {
   // been regenerated; anything missing falls back to the single-size <img> below.
   photos?: PhotoIndex,
   avifMinWidth?: number | null,
+  // Clip manifest entries, same keying. Present only for years whose clips have been through
+  // scripts/derive-clips.mjs; a year still on animated WebP keeps its <img> tiles.
+  clips?: ClipIndex,
 }
 
 interface IOwnState {
@@ -167,11 +182,26 @@ export default class AlbumContent extends Component<IOwnProps, IOwnState> {
 
   childElements = (imagePaths: string[]) => {
       const { imageSizeMed } = this.state;
-      const { onImageClick, year, photos, avifMinWidth } = this.props;
+      const { onImageClick, year, photos, avifMinWidth, clips } = this.props;
 
       return imagePaths.map((p: string, index: number) => {
-        const meta = photos?.[photoSlug(p)];
+        const slug = photoSlug(p);
+        const meta = photos?.[slug];
+        const clip = p.endsWith('.mp4') ? clips?.[slug] : undefined;
         const eager = index < EAGER_COUNT;
+
+        if (clip) {
+          return (
+            <ClipTile
+              key={index}
+              index={index}
+              year={year}
+              clip={clip}
+              eager={eager}
+              onClick={() => onImageClick(index)}
+            />
+          );
+        }
 
         const shared = {
           onClick: () => onImageClick(index),
@@ -180,9 +210,30 @@ export default class AlbumContent extends Component<IOwnProps, IOwnState> {
           fetchPriority: (eager ? 'high' : 'auto') as 'high' | 'auto',
         };
 
-        // No manifest entry: an album year that predates the size ladder, or one of the
-        // clips, which still live under {year}/video/webp and never entered the tiers.
-        // Render exactly what this component always rendered.
+        // An MP4 with no clip-manifest entry only happens when the manifest could not be read
+        // (loadClipManifest logs why). There is no poster, size or loop to draw it with, so
+        // play the full/800px file it was listed as, whole and muted: heavy, but a clip rather
+        // than a broken image.
+        if (!meta && p.endsWith('.mp4')) {
+          return (
+            <ItemWrapper key={index} id={photoDomId(index)} {...{ [PHOTO_INDEX_ATTR]: index }}>
+              <FlexVideo
+                src={assetUrl(p)}
+                onClick={shared.onClick}
+                style={shared.style}
+                muted
+                loop
+                playsInline
+                autoPlay
+                preload="metadata"
+              />
+            </ItemWrapper>
+          );
+        }
+
+        // No manifest entry: an album year that predates the size ladder, or a clip from a
+        // year still on animated WebP under {year}/video/webp. Render exactly what this
+        // component always rendered.
         if (!meta) {
           return (
             <ItemWrapper key={index} id={photoDomId(index)} {...{ [PHOTO_INDEX_ATTR]: index }}>
@@ -229,6 +280,167 @@ export default class AlbumContent extends Component<IOwnProps, IOwnState> {
 
 
 
+// --- clip tiles -------------------------------------------------------------------
+//
+// A clip renders as its poster, sized exactly like a photo, with a <video> laid over it that
+// has no src until the tile comes near the viewport. The poster is what holds the tile's
+// shape: the justified rows need every tile's aspect ratio before anything loads, and the
+// month-rail jump in pages/album/[aid].tsx re-pins on each image `load`, which a poster fires
+// and a <video> would not. Nothing about the MP4 is fetched until it is about to be seen.
+
+// Two observers for every clip tile on the page, rather than two per tile. `near` loads the
+// MP4 a little before the tile scrolls in, so it is buffered when it arrives; `seen` plays it
+// once it is actually on screen and pauses it when it leaves.
+//
+// They are separate because Safari refuses play() on a muted video that is not yet visible
+// (NotAllowedError, reproduced in WebKit). With one observer at a 200px margin, a clip whose
+// play() landed in that margin never got another call -- the tile was still "intersecting"
+// as it scrolled on -- and sat on its poster. Chrome allows it, so it only showed in Safari.
+// `seen` fires again at half-visible, a second chance should the first sliver be refused.
+const CLIP_ROOT_MARGIN = '200px';
+const CLIP_SEEN_THRESHOLDS = [0, 0.5];
+
+interface ClipHandlers {
+  near: (entry: IntersectionObserverEntry) => void;
+  seen: (entry: IntersectionObserverEntry) => void;
+}
+
+let nearObserver: IntersectionObserver | null = null;
+let seenObserver: IntersectionObserver | null = null;
+const clipHandlers = new Map<Element, ClipHandlers>();
+
+function observeClip(el: Element, handlers: ClipHandlers): () => void {
+  if (!nearObserver || !seenObserver) {
+    const dispatch = (key: keyof ClipHandlers) => (entries: IntersectionObserverEntry[]) =>
+      entries.forEach((entry) => clipHandlers.get(entry.target)?.[key](entry));
+    nearObserver = new IntersectionObserver(dispatch('near'), { rootMargin: CLIP_ROOT_MARGIN });
+    seenObserver = new IntersectionObserver(dispatch('seen'), { threshold: CLIP_SEEN_THRESHOLDS });
+  }
+  clipHandlers.set(el, handlers);
+  nearObserver.observe(el);
+  seenObserver.observe(el);
+
+  return () => {
+    clipHandlers.delete(el);
+    nearObserver?.unobserve(el);
+    seenObserver?.unobserve(el);
+  };
+}
+
+// Set on a clip tile whose autoplay the browser refused, to show the play glyph.
+const AUTOPLAY_REFUSED_ATTR = 'data-autoplay-refused';
+
+const prefersReducedMotion = () =>
+  typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+interface IClipTileProps {
+  index: number,
+  year: string,
+  clip: ClipMeta,
+  eager: boolean,
+  onClick: () => void,
+}
+
+function ClipTile({ index, year, clip, eager, onClick }: IClipTileProps) {
+  const tileRef = useRef<HTMLSpanElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  useEffect(() => {
+    const tile = tileRef.current;
+    const video = videoRef.current;
+    if (!tile || !video) return;
+
+    // The tier is picked once, against the tile as it is actually laid out, and kept: a
+    // later resize is not worth a second download of the same clip. Reduced motion fetches
+    // no MP4 at all: the poster stays, with a play glyph, and a click opens the lightbox as
+    // it does for any tile.
+    const load = () => {
+      if (prefersReducedMotion() || video.getAttribute('src')) return;
+      const tier = clipTierFor(clip, tile.getBoundingClientRect().width, window.devicePixelRatio);
+      // The element is preload="none" so that nothing loads before this; now it should. Set
+      // before the src, never after: changing it once WebKit has started loading made it
+      // pause the clip and abort the play() that `seen` had just made, at random.
+      video.preload = 'auto';
+      video.src = clipUrl(year, clip, tier);
+    };
+
+    // Whether the tile is on screen, as `seen` last reported it. Kept so a clip can be
+    // restarted without waiting for the observer, which only fires when that changes.
+    let onScreen = false;
+
+    // A refusal that is not about timing -- Safari in Low Power Mode refuses every muted
+    // autoplay, as iOS does -- leaves the poster up, and the play glyph then marks the tile
+    // as a clip, as it does under reduced motion.
+    const play = () => {
+      // Set as a property, not only the JSX attribute: React does not reliably reflect
+      // `muted` onto a server-rendered <video>, and browsers refuse to autoplay one that
+      // is not muted.
+      video.muted = true;
+      video.play().then(
+        () => tile.removeAttribute(AUTOPLAY_REFUSED_ATTR),
+        (error: unknown) => {
+          if (error instanceof DOMException && error.name === 'NotAllowedError') {
+            tile.setAttribute(AUTOPLAY_REFUSED_ATTR, '');
+          }
+        }
+      );
+    };
+
+    // Safari pauses every video when the tab or window is hidden and does not restart them
+    // when it comes back. Nothing about the tile's intersection changes, so without this the
+    // clips on screen stay paused after a tab switch.
+    const resume = () => {
+      if (document.visibilityState === 'visible' && onScreen && video.paused && video.getAttribute('src')) play();
+    };
+    document.addEventListener('visibilitychange', resume);
+
+    const unobserve = observeClip(tile, {
+      near: (entry) => {
+        if (entry.isIntersecting) load();
+      },
+      seen: (entry) => {
+        onScreen = entry.isIntersecting;
+        if (!onScreen) {
+          video.pause();
+          return;
+        }
+        if (prefersReducedMotion()) return;
+        // Usually done already by `near`, but a tile can arrive faster than that fires.
+        load();
+        play();
+      },
+    });
+
+    return () => {
+      unobserve();
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [clip, year]);
+
+  return (
+    <ClipWrapper
+      ref={tileRef}
+      id={photoDomId(index)}
+      onClick={onClick}
+      style={{ cursor: 'pointer' }}
+      {...{ [PHOTO_INDEX_ATTR]: index }}
+    >
+      <FlexImage
+        src={posterFallback(year, clip)}
+        srcSet={posterSrcSet(year, clip)}
+        sizes={sizesFor(clip)}
+        width={clip.width}
+        height={clip.height}
+        alt=""
+        loading={eager ? 'eager' : 'lazy'}
+        fetchPriority={eager ? 'high' : 'auto'}
+      />
+      <ClipVideo ref={videoRef} muted loop playsInline preload="none" aria-hidden="true" />
+      <PlayGlyph aria-hidden="true">▶</PlayGlyph>
+    </ClipWrapper>
+  );
+}
+
 const GridWrapper = styled.div`
   display: flex;
   flex-wrap: wrap;
@@ -264,6 +476,53 @@ const ItemWrapper = styled.span`
   }
 `;
 
+// The poster sets the tile's size, so the video only has to cover it.
+const ClipWrapper = styled(ItemWrapper)`
+  position: relative;
+`;
+
+const ClipVideo = styled.video`
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* Until it has a frame to show, a <video> paints nothing and the poster shows through. */
+  background: transparent;
+  pointer-events: none;
+
+  @media (prefers-reduced-motion: reduce) {
+    display: none;
+  }
+`;
+
+// Only shown when the clip will not play by itself.
+const PlayGlyph = styled.span`
+  display: none;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 20px;
+  line-height: 48px;
+  text-align: center;
+  text-indent: 3px;
+  pointer-events: none;
+
+  @media (prefers-reduced-motion: reduce) {
+    display: block;
+  }
+
+  [data-autoplay-refused] > & {
+    display: block;
+  }
+`;
+
 // display:contents keeps <picture> out of the layout entirely, so the <img> inside it still
 // sizes against ItemWrapper. Without it the picture box becomes the img's containing block,
 // min-width:100% resolves against a shrink-to-fit inline box, and the justified grid
@@ -272,7 +531,7 @@ const Picture = styled.picture`
   display: contents;
 `;
 
-const FlexImage = styled.img`
+const tileMedia = css`
   /* The width/height attributes are presentational hints: without these two lines the
      browser lays the tile out at the photo's full intrinsic width (5788px for a 24MP
      original) and one photo fills the row. Overriding them back to auto keeps max-height
@@ -289,6 +548,14 @@ const FlexImage = styled.img`
     width: 100%;
     height: auto;
   }
+`;
+
+const FlexImage = styled.img`
+  ${tileMedia}
+`;
+
+const FlexVideo = styled.video`
+  ${tileMedia}
 `;
 
 // const ImageGrid = styled.div`

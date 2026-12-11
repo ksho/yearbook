@@ -98,7 +98,7 @@ const DESKTOP_TILE_VH = 50
 // rung of the ladder anyway.
 const JUSTIFY_ALLOWANCE = 1.2
 
-export function sizesFor(photo: PhotoMeta): string {
+export function sizesFor(photo: Pick<PhotoMeta, 'width' | 'height'>): string {
   const aspect = photo.width / photo.height
   const desktopVh = (DESKTOP_TILE_VH * aspect * JUSTIFY_ALLOWANCE).toFixed(1)
 
@@ -121,4 +121,151 @@ export function fallbackSrc(year: string, photo: PhotoMeta): string {
 export function largestTier(year: string, photo: PhotoMeta, format: 'webp' | 'avif' = 'webp') {
   const tier = photo.tiers[photo.tiers.length - 1]
   return tierUrl(year, tier, photo.name, format)
+}
+
+// --- clips ------------------------------------------------------------------------
+//
+// Written by scripts/derive-clips.mjs to v2/{year}/video/manifest.json: its own file, so
+// that script and derive-sizes.mjs can each re-run without clobbering the other's output.
+
+// A set of MP4s at several sizes: longest-edge folder names, e.g. [400, 800, 1200], and
+// parallel to them the real pixel width of each file.
+export interface ClipLadder {
+  tiers: number[]
+  widths: number[]
+}
+
+// One of a clip's grid loops, under loop/{N}s/: `duration` seconds cut from the middle of the
+// clip at `start`, silent, with posters of its first frame under loop/{N}s/poster/. 400 is
+// always among its tiers and 200 among the posters'.
+export interface ClipLoop extends ClipLadder {
+  start: number
+  duration: number
+  posterTiers: number[]
+  posterWidths: number[]
+}
+
+// A clip as the manifest records it.
+export interface ClipRecord {
+  name: string
+  // Display size, after rotation. The tiers are fitted to it.
+  width: number
+  height: number
+  fps: number
+  // Whether the full copy has sound. A loop never does.
+  audio: boolean
+  // The whole clip, for the lightbox, under full/{tier}px/. 800 is always present.
+  full: ClipLadder & { duration: number }
+  // Every loop length encoded, keyed by seconds ("8", "12", ...).
+  loops: Record<string, ClipLoop>
+}
+
+export interface ClipManifest {
+  year: string
+  clips: ClipRecord[]
+}
+
+// A clip as the page gets it: the record with one loop chosen, flattened in, so the page is
+// sent one loop rather than four. `loop` is that loop's length, which names its folder.
+export interface ClipMeta extends ClipLoop {
+  name: string
+  width: number
+  height: number
+  fps: number
+  audio: boolean
+  full: ClipLadder & { duration: number }
+  loop: number
+}
+
+export type ClipIndex = Record<string, ClipMeta>
+
+// The loop the grid plays when CLIP_LOOP_SECONDS is unset or not a length the manifest has.
+// Chosen with Karl in December 2026 from 8, 12, 20 and 24.
+export const DEFAULT_LOOP_SECONDS = 12
+
+// Indexes the manifest by name with the `loopSeconds` loop chosen for each clip. A clip that
+// lacks that length -- encoded with a narrower --loops -- gets the nearest one it has, the
+// shorter on a tie. A clip with no loop at all is left out and renders as a bare video.
+export function indexClips(manifest: ClipManifest | null, loopSeconds: number): ClipIndex {
+  if (!manifest) return {}
+
+  const index: ClipIndex = {}
+  for (const { loops, ...clip } of manifest.clips) {
+    const lengths = Object.keys(loops ?? {})
+      .map(Number)
+      .sort((x, y) => Math.abs(x - loopSeconds) - Math.abs(y - loopSeconds) || x - y)
+    if (!lengths.length) continue
+    index[clip.name] = { ...clip, ...loops[String(lengths[0])], loop: lengths[0] }
+  }
+  return index
+}
+
+const clipDir = (year: string, clip: ClipMeta) => `${year}/video/loop/${clip.loop}s`
+
+export const clipUrl = (year: string, clip: ClipMeta, tier: number) =>
+  assetUrl(prefixed(`${clipDir(year, clip)}/${tier}px/${clip.name}.mp4`))
+
+const fullClipUrl = (year: string, clip: ClipMeta, tier: number) =>
+  assetUrl(prefixed(`${year}/video/full/${tier}px/${clip.name}.mp4`))
+
+// A poster is its loop's first frame, so each loop length has its own.
+export const posterUrl = (year: string, clip: ClipMeta, tier: number) =>
+  assetUrl(prefixed(`${clipDir(year, clip)}/poster/${tier}px/${clip.name}.webp`))
+
+export function posterSrcSet(year: string, clip: ClipMeta): string {
+  return clip.posterTiers
+    .map((tier, i) => `${posterUrl(year, clip, tier)} ${clip.posterWidths[i]}w`)
+    .join(', ')
+}
+
+// The poster tile's plain `src`, aimed mid-ladder as fallbackSrc() is for photos.
+export function posterFallback(year: string, clip: ClipMeta): string {
+  const tier =
+    clip.posterTiers.find((t) => t >= 800) ?? clip.posterTiers[clip.posterTiers.length - 1]
+  return posterUrl(year, clip, tier)
+}
+
+export const smallestPoster = (year: string, clip: ClipMeta) =>
+  posterUrl(year, clip, clip.posterTiers[0])
+
+export const largestPoster = (year: string, clip: ClipMeta) =>
+  posterUrl(year, clip, clip.posterTiers[clip.posterTiers.length - 1])
+
+// Device pixels are capped at 1.5x per CSS pixel, not the screen's full 2x or 3x. Motion
+// hides softness that a still would show, and a clip is the heaviest thing on the page.
+const CLIP_DPR_CAP = 1.5
+
+// Which MP4 a grid tile of `cssWidth` CSS pixels should load: the smallest tier at least
+// that wide in device pixels, otherwise the largest there is. A <video> has no srcset, so
+// this is the clip's equivalent of `sizes`, evaluated once against the real tile.
+//
+// Width is what is compared, as a photo's srcset does, and widths come from the manifest
+// rather than the tier name: a 9:16 clip's 400px file is 226 wide.
+export function clipTierFor(ladder: ClipLadder, cssWidth: number, dpr: number): number {
+  const needed = cssWidth * Math.min(Math.max(dpr || 1, 1), CLIP_DPR_CAP)
+  const i = ladder.widths.findIndex((w) => w >= needed)
+  return ladder.tiers[i === -1 ? ladder.tiers.length - 1 : i]
+}
+
+// The grid's mobile breakpoint, and the CSS width of a phone it assumes when there is no
+// tile to measure: an iPhone at 390, the most common family phone.
+const NARROW_QUERY = '(max-width: 768px)'
+const PHONE_CSS_WIDTH = 390
+
+// The lightbox's <source> list for a clip: the whole clip, from full/. A wide screen gets the
+// top tier. A narrow one gets what a
+// full-width phone tile would pick: 800 for a landscape clip, still 1200 for a portrait,
+// whose 800 file is only 450 wide. The browser takes the first <source> whose `media`
+// matches, once, when the slide loads. A <video> has no srcset, so this is the only way to
+// choose by screen.
+//
+// The full files are progressive MP4s with the index up front, fetched by range as they
+// play, so a long clip costs what is watched plus the browser's read-ahead.
+export function clipSources(year: string, clip: ClipMeta) {
+  const top = clip.full.tiers[clip.full.tiers.length - 1]
+  const narrow = clipTierFor(clip.full, PHONE_CSS_WIDTH, CLIP_DPR_CAP)
+  const sources: { src: string; type: string; media?: string }[] = []
+  if (narrow !== top) sources.push({ src: fullClipUrl(year, clip, narrow), type: 'video/mp4', media: NARROW_QUERY })
+  sources.push({ src: fullClipUrl(year, clip, top), type: 'video/mp4' })
+  return sources
 }
