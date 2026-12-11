@@ -1,6 +1,6 @@
 import { GetObjectCommand, S3Client, paginateListObjectsV2 } from '@aws-sdk/client-s3'
 
-import { prefixed } from '../AssetConfig'
+import { assetUrl, prefixed } from '../AssetConfig'
 import { AlbumManifest } from './responsive'
 
 // Shared S3 access + filename parsing. Both the album page and the home page
@@ -187,6 +187,107 @@ export async function listAlbum(year: string): Promise<string[]> {
   cache.set(year, { at: Date.now(), keys })
 
   return keys
+}
+
+// Clips have no manifest entry, so nothing records their shape -- but the grid needs every
+// item's aspect ratio before anything loads to choose its row breaks (lib/justify.ts). Both
+// formats the clips come in store their dimensions in the first 30 bytes, so this reads
+// just those: a ranged request through the CDN, or the head of the file in a local preview.
+//
+// Through the CDN rather than S3 on purpose: the clips are public, and the app's IAM key
+// is only granted GetObject on the manifests.
+//
+// Anything unreadable is simply left out. The grid lays such a clip out at a guessed shape
+// and corrects it once the file loads, which costs a reflow but nothing worse.
+const HEADER_BYTES = 32
+
+export function headerAspect(bytes: Uint8Array): number | null {
+  if (bytes.length < 30) return null
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const ascii = (at: number, length: number) => String.fromCharCode(...Array.from(bytes.subarray(at, at + length)))
+  const u24 = (at: number) => bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16)
+
+  let width = 0
+  let height = 0
+
+  // 2020's clips are GIFs, whatever their folder says.
+  if (ascii(0, 4) === 'GIF8') {
+    width = view.getUint16(6, true)
+    height = view.getUint16(8, true)
+  } else if (ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WEBP') {
+    const chunk = ascii(12, 4)
+    if (chunk === 'VP8X') {
+      // Extended format, which every animated WebP uses: canvas size minus one, 24-bit.
+      width = u24(24) + 1
+      height = u24(27) + 1
+    } else if (chunk === 'VP8 ') {
+      width = view.getUint16(26, true) & 0x3fff
+      height = view.getUint16(28, true) & 0x3fff
+    } else if (chunk === 'VP8L') {
+      const bits = view.getUint32(21, true)
+      width = (bits & 0x3fff) + 1
+      height = ((bits >>> 14) & 0x3fff) + 1
+    }
+  }
+
+  return width > 0 && height > 0 ? width / height : null
+}
+
+async function readHeader(key: string): Promise<Uint8Array | null> {
+  const localDir = process.env.YEARBOOK_MANIFEST_DIR
+
+  if (localDir) {
+    const { open } = await import('node:fs/promises')
+    const file = await open(`${localDir}/${key}`, 'r')
+    try {
+      const buffer = new Uint8Array(HEADER_BYTES)
+      const { bytesRead } = await file.read(buffer, 0, HEADER_BYTES, 0)
+      return buffer.subarray(0, bytesRead)
+    } finally {
+      await file.close()
+    }
+  }
+
+  const response = await fetch(assetUrl(key), {
+    headers: { Range: `bytes=0-${HEADER_BYTES - 1}` },
+    signal: AbortSignal.timeout(3000),
+  })
+  if (!response.ok || !response.body) return null
+
+  // A server that ignores Range sends the whole clip, which can be 16 MB. Take the first
+  // chunk and hang up rather than waiting for the rest.
+  const reader = response.body.getReader()
+  const { value } = await reader.read()
+  await reader.cancel()
+  return value ?? null
+}
+
+const aspectCache = new Map<string, { at: number; aspects: Record<string, number> }>()
+
+export async function loadClipAspects(year: string, keys: string[]): Promise<Record<string, number>> {
+  const hit = aspectCache.get(year)
+  if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
+    return hit.aspects
+  }
+
+  const clips = keys.filter((key) => key.includes('/video/'))
+  const aspects: Record<string, number> = {}
+
+  await Promise.all(
+    clips.map(async (key) => {
+      try {
+        const header = await readHeader(key)
+        const aspect = header && headerAspect(header)
+        if (aspect) aspects[key] = aspect
+      } catch {
+        // Left out; see above.
+      }
+    })
+  )
+
+  aspectCache.set(year, { at: Date.now(), aspects })
+  return aspects
 }
 
 // Every key across all 15 years is named YYYYMMDD-... -- both the stills

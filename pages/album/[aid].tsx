@@ -9,8 +9,9 @@ import TimelineRail from '../../components/TimelineRail';
 import styled, { ThemeProvider } from "styled-components";
 import { lightTheme, darkTheme, GlobalStyles, THEMES } from '../../ThemeConfig';
 import { assetUrl } from '../../AssetConfig';
-import { formatKeyDate, keyDate, listAlbum, loadManifest, monthMarkers, MonthMarker } from '../../lib/photos';
+import { formatKeyDate, keyDate, listAlbum, loadClipAspects, loadManifest, monthMarkers, MonthMarker } from '../../lib/photos';
 import { indexPhotos, largestTier, PhotoIndex, photoSlug, tierUrl } from '../../lib/responsive';
+import { parseViewport, Viewport, VIEWPORT_COOKIE } from '../../lib/viewport';
 import Link from 'next/link';
 import { TopBar, MainContentWrapper, MainContent, Header, LightSwitch } from '../../components/SharedComponents';
 
@@ -32,6 +33,10 @@ interface IAlbumProps {
   // Empty for any year that has not been through scripts/derive-sizes.mjs yet.
   photos: PhotoIndex,
   avifMinWidth: number | null,
+  // Aspect ratios of the clips, keyed by S3 key; see loadClipAspects.
+  clipAspects: Record<string, number>,
+  // The visitor's window size from their last page view, if known; see lib/viewport.ts.
+  viewport: Viewport | null,
 }
 
 export async function getServerSideProps(context: GetServerSidePropsContext) {
@@ -40,6 +45,7 @@ export async function getServerSideProps(context: GetServerSidePropsContext) {
   // The listing and the manifest are independent reads, and the manifest is allowed to be
   // absent -- loadManifest resolves to null rather than throwing for an unprocessed year.
   const [data, manifest] = await Promise.all([listAlbum(aid), loadManifest(aid)])
+  const clipAspects = await loadClipAspects(aid, data)
 
   return {
     props: {
@@ -47,6 +53,8 @@ export async function getServerSideProps(context: GetServerSidePropsContext) {
       year: aid,
       photos: indexPhotos(manifest),
       avifMinWidth: manifest?.avifMinWidth ?? null,
+      clipAspects,
+      viewport: parseViewport(context.req.cookies[VIEWPORT_COOKIE]),
     },
   };
 }
@@ -64,7 +72,7 @@ const readPhotoHash = () => {
   return match ? decodeURIComponent(match[1]) : null;
 };
 
-const Album = ({ data: images, year, photos, avifMinWidth }: IAlbumProps) => {
+const Album = ({ data: images, year, photos, avifMinWidth, clipAspects, viewport }: IAlbumProps) => {
   const [theme, setTheme] = useState(THEMES.DARK.name);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState(0);
@@ -269,6 +277,8 @@ const Album = ({ data: images, year, photos, avifMinWidth }: IAlbumProps) => {
             year={year}
             photos={photos}
             avifMinWidth={avifMinWidth}
+            clipAspects={clipAspects}
+            viewport={viewport}
             onImageClick={openLightbox}
             onVisibleIndexChange={onVisibleIndexChange}
           />

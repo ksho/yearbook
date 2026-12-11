@@ -210,10 +210,13 @@ What a rate limiter would actually protect is the Vercel invoice, if someone ham
 - Displays images in flex layout with object-fit: cover
 - Receives `onImageClick` callback to trigger lightbox with selected image index
 - Renders each photo with a manifest entry as a `<picture>`: an AVIF source and a WebP srcset built from the manifest's tiers, with `width`/`height` set so the tile reserves its space before it loads
-- `sizes` is computed per photo from its aspect ratio, in `vh` -- tiles have a fixed 50vh height, so a portrait needs roughly half the pixels of a landscape. All of this lives in `lib/responsive.ts`
+- `sizes` is each tile's exact width in px once the grid has been measured. Before that -- in the server-rendered HTML -- it is estimated from the aspect ratio in `vh` by `sizesFor()` in `lib/responsive.ts`
 - The first four tiles load eagerly at high priority; the rest are lazy
 - Anything without a manifest entry -- today only the clips -- falls back to a single `<img>` at `imageSizeMed`
-- Grid wrapper uses `flex-wrap: wrap` to create justified row layout on desktop, stacks vertically on mobile
+- Justified rows on desktop, one column on mobile. Where rows break is chosen by `justifyRows()` in `lib/justify.ts`, across the whole album at once, the way a typesetter breaks lines: it keeps the set of breaks whose rows all come out closest to the 50vh target height, so a portrait gets paired with its neighbours instead of being stranded alone on a row. Within a row the sizing is CSS: each tile carries its aspect ratio as `--ar` and uses it as `flex-grow` from a zero basis, so the row fills its width exactly at one shared height and nothing is cropped. The album's last row, if short, sits at the target height instead of stretching
+- Every item's aspect ratio has to be known before anything loads. Photos get it from the manifest; clips have none, so `loadClipAspects()` in `lib/photos.ts` reads the first 32 bytes of each one (a ranged request through CloudFront -- the clips are public, and the IAM key cannot read them) and parses the GIF or WebP header. A clip it cannot read starts at 4:3 and is corrected when it loads
+- The breaks depend on the grid's width and the window's height, which the server cannot see. Every page records the window size in a `yb_vp` cookie (`lib/viewport.ts`, set from `_app.tsx`), and the album's server render breaks rows for that. Without it -- someone opening an album as the very first page they load -- it assumes 1440x900, and on a narrow window the rows re-break visibly after hydration. With the gate on, that only happens for someone already signed in on the first visit after this shipped
+- Revealing another batch never moves a row on screen: the breaks are computed for the whole album and only the rows up to the current batch are rendered
 
 **LazyImage** (`components/LazyImage.tsx`):
 - Currently unused but available for progressive image loading

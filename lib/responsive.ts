@@ -84,18 +84,19 @@ export function srcSetFor(
   return entries.length ? entries.join(', ') : null
 }
 
-// The grid gives every tile a fixed height (50vh) and lets flex-grow justify the row, so a
-// tile's WIDTH follows from its aspect ratio rather than from the viewport. That is why
+// The grid lays tiles out at a target height (50vh) and scales each row to fill the width, so
+// a tile's WIDTH follows from its aspect ratio rather than from the viewport. That is why
 // `sizes` is expressed in vh: a portrait needs roughly half the pixels of a landscape
 // beside it, and a single shared value would over-serve every portrait in the album.
 //
 // Below the 768px breakpoint the layout switches to one column at width:100%.
-const DESKTOP_TILE_VH = 50
+export const DESKTOP_TILE_VH = 50
 
-// flex-grow stretches each tile to fill out its row, so the real width runs a little over
-// height x aspect. Measured across typical rows this is 5-15%; the allowance rounds up
-// because guessing low costs visible softness while guessing high usually lands on the same
-// rung of the ladder anyway.
+// Rows come out a little off the target height either way, by the same factor for every
+// tile in the row (lib/justify.ts). This estimate only serves the server-rendered HTML:
+// once the grid is measured, AlbumContent replaces it with each tile's exact width. The
+// allowance rounds up because guessing low costs visible softness while guessing high
+// usually lands on the same rung of the ladder anyway.
 const JUSTIFY_ALLOWANCE = 1.2
 
 export function sizesFor(photo: PhotoMeta): string {
