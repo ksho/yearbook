@@ -17,13 +17,28 @@ export interface PhotoMeta {
   // one that a `w` descriptor has to carry.
   widths: number[]
   animated?: boolean
+  // "Canon EOS R5", from the manifest's EXIF via cameraLabel(). Absent when the file
+  // carried no camera model.
+  camera?: string
+}
+
+// The EXIF block derive-sizes.mjs writes into each manifest entry. Only the fields read
+// here are declared -- the rest (lens, exposure, GPS) never leaves the server.
+interface ManifestExif {
+  make?: string
+  model?: string
+}
+
+// A photo as the manifest file stores it, before indexPhotos() trims it for the browser.
+export interface ManifestPhoto extends Omit<PhotoMeta, 'camera'> {
+  exif?: ManifestExif
 }
 
 export interface AlbumManifest {
   year: string
   formats: string[]
   avifMinWidth: number | null
-  photos: PhotoMeta[]
+  photos: ManifestPhoto[]
 }
 
 // Keyed by the filename without its extension, which is what the manifest records and what
@@ -32,11 +47,41 @@ export type PhotoIndex = Record<string, PhotoMeta>
 
 export const photoSlug = (key: string) => (key.split('/').pop() ?? key).replace(/\.[^.]+$/, '')
 
+// Makers write their legal name into Make: "NIKON CORPORATION", "OLYMPUS IMAGING CORP.".
+const CORPORATE_SUFFIX = /[\s,]+(imaging\s+)?(corporation|corp\.?|company|co\.?,?\s*ltd\.?)$/i
+
+// "Canon" + "Canon EOS R5" -> "Canon EOS R5"; "FUJIFILM" + "X100V" -> "FUJIFILM X100V".
+// Some makers repeat the brand in Model and some don't, so the brand is only prepended
+// when Model lacks it.
+export function cameraLabel(exif: ManifestExif | undefined): string | null {
+  const model = exif?.model?.trim()
+  if (!model) return null
+
+  const make = exif?.make?.trim().replace(CORPORATE_SUFFIX, '') ?? ''
+  if (!make || model.toLowerCase().startsWith(make.toLowerCase())) return model
+  return `${make} ${model}`
+}
+
+// Runs in getServerSideProps, so whatever it returns is serialised into the page. It
+// copies only what the grid, lightbox and filters read: the manifest's EXIF includes GPS
+// coordinates for every photo, and passing entries through whole would ship them all.
+// Keys are omitted rather than set to undefined, which Next refuses to serialise.
 export function indexPhotos(manifest: AlbumManifest | null): PhotoIndex {
   if (!manifest) return {}
 
   const index: PhotoIndex = {}
-  for (const photo of manifest.photos) index[photo.name] = photo
+  for (const { name, width, height, tiers, widths, animated, exif } of manifest.photos) {
+    const camera = cameraLabel(exif)
+    index[name] = {
+      name,
+      width,
+      height,
+      tiers,
+      widths,
+      ...(animated ? { animated: true } : {}),
+      ...(camera ? { camera } : {}),
+    }
+  }
   return index
 }
 
