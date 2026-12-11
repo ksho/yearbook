@@ -2,7 +2,14 @@ import React, { Component } from 'react';
 
 import styled from 'styled-components';
 import { assetUrl } from '../AssetConfig';
-import { fallbackSrc, PhotoIndex, photoSlug, sizesFor, srcSetFor } from '../lib/responsive';
+import {
+  DESKTOP_TILE_VH,
+  fallbackSrc,
+  PhotoIndex,
+  photoSlug,
+  sizesFor,
+  srcSetFor,
+} from '../lib/responsive';
 // import LazyImage from './LazyImage';
 
 const BATCH_SIZE = 15;
@@ -24,6 +31,21 @@ export const photoDomId = (index: number) => `photo-${index}`;
 // and at high priority; everything past them stays lazy.
 const EAGER_COUNT = 4;
 
+// Clips have no manifest entry, so their shape is unknown until the file loads. This is
+// the guess the tile is laid out with until then; noteAspect() replaces it with the real one.
+const UNKNOWN_ASPECT = 4 / 3;
+
+// How far a tile may grow past its target size to fill out a row. Every tile in a row grows
+// by the same factor, so they keep one shared height; this caps that factor. A row that
+// would need more -- in practice one photo stranded because the next one is too wide to sit
+// beside it -- stops at the cap and leaves space on its right rather than cropping the photo
+// to a thin slice.
+const MAX_ROW_GROWTH = 1.5;
+
+// Each tile carries its aspect ratio as a CSS variable, which drives both its flex sizing
+// and the image's box. See ItemWrapper.
+const tileStyle = (aspect: number) => ({ '--ar': aspect.toFixed(4) }) as React.CSSProperties;
+
 interface IOwnProps {
   items: string[],
   year: string,
@@ -41,6 +63,8 @@ interface IOwnState {
   imageSizeLarge: string,
   renderItems: string[],
   offset: number,
+  // Real aspect ratios of the clips, keyed by S3 key, measured once each file has loaded.
+  clipAspects: Record<string, number>,
   intervalId?: ReturnType<typeof setInterval>,
 }
 
@@ -60,6 +84,7 @@ export default class AlbumContent extends Component<IOwnProps, IOwnState> {
       imageSizeLarge: IMAGE_SIZES.LARGE,
       renderItems: items.slice(0, BATCH_SIZE),
       offset: BATCH_SIZE,
+      clipAspects: {},
       intervalId: undefined,
     }
   }
@@ -95,6 +120,18 @@ export default class AlbumContent extends Component<IOwnProps, IOwnState> {
 
     return assetUrl(path.replace(IMAGE_SIZES.SMALL, size));
   }
+
+  // Records a clip's real shape so its tile can be resized from the UNKNOWN_ASPECT guess.
+  // Called from onLoad, and from the ref for a file that finished loading before hydration,
+  // whose load event React never sees.
+  noteAspect = (key: string, img: HTMLImageElement | null) => {
+    if (!img || !img.naturalWidth || !img.naturalHeight) return;
+
+    const aspect = img.naturalWidth / img.naturalHeight;
+    if (this.state.clipAspects[key] === aspect) return;
+
+    this.setState((state) => ({ clipAspects: { ...state.clipAspects, [key]: aspect } }));
+  };
 
   isBottom(el: HTMLElement) {
     // 1000px from the bottom
@@ -166,7 +203,7 @@ export default class AlbumContent extends Component<IOwnProps, IOwnState> {
   };
 
   childElements = (imagePaths: string[]) => {
-      const { imageSizeMed } = this.state;
+      const { imageSizeMed, clipAspects } = this.state;
       const { onImageClick, year, photos, avifMinWidth } = this.props;
 
       return imagePaths.map((p: string, index: number) => {
@@ -182,11 +219,25 @@ export default class AlbumContent extends Component<IOwnProps, IOwnState> {
 
         // No manifest entry: an album year that predates the size ladder, or one of the
         // clips, which still live under {year}/video/webp and never entered the tiers.
-        // Render exactly what this component always rendered.
+        // A single <img> at one size, laid out at a guessed shape until it loads.
         if (!meta) {
           return (
-            <ItemWrapper key={index} id={photoDomId(index)} {...{ [PHOTO_INDEX_ATTR]: index }}>
-              <FlexImage src={this.getImageUrlBySize(p, imageSizeMed)} {...shared} />
+            <ItemWrapper
+              key={index}
+              id={photoDomId(index)}
+              style={tileStyle(clipAspects[p] ?? UNKNOWN_ASPECT)}
+              {...{ [PHOTO_INDEX_ATTR]: index }}
+            >
+              <FlexImage
+                src={this.getImageUrlBySize(p, imageSizeMed)}
+                ref={(img: HTMLImageElement | null) => {
+                  if (img?.complete) this.noteAspect(p, img);
+                }}
+                onLoad={(e: React.SyntheticEvent<HTMLImageElement>) =>
+                  this.noteAspect(p, e.currentTarget)
+                }
+                {...shared}
+              />
             </ItemWrapper>
           );
         }
@@ -196,15 +247,19 @@ export default class AlbumContent extends Component<IOwnProps, IOwnState> {
         const webp = srcSetFor(year, meta, 'webp', avifMinWidth ?? null);
 
         return (
-          <ItemWrapper key={index} id={photoDomId(index)} {...{ [PHOTO_INDEX_ATTR]: index }}>
+          <ItemWrapper
+            key={index}
+            id={photoDomId(index)}
+            style={tileStyle(meta.width / meta.height)}
+            {...{ [PHOTO_INDEX_ATTR]: index }}
+          >
             <Picture>
               {avif && <source type="image/avif" srcSet={avif} sizes={sizes} />}
               <FlexImage
                 src={fallbackSrc(year, meta)}
                 srcSet={webp ?? undefined}
                 sizes={sizes}
-                // Gives the tile an aspect ratio before the photo arrives, so the justified
-                // rows stop re-wrapping as images land.
+                // Intrinsic size for the browser; the layout itself comes from --ar.
                 width={meta.width}
                 height={meta.height}
                 {...shared}
@@ -221,7 +276,6 @@ export default class AlbumContent extends Component<IOwnProps, IOwnState> {
     return (
       <GridWrapper>
         {this.childElements(renderItems)}
-        <span></span>
       </GridWrapper>
     )
   }
@@ -229,66 +283,69 @@ export default class AlbumContent extends Component<IOwnProps, IOwnState> {
 
 
 
+// Justified rows. Each tile's flex-basis is its width at the target row height, and its
+// flex-grow is its aspect ratio, so the space left at the end of a row is shared out in
+// proportion to width: every tile in the row scales by the same factor and they all end up
+// the same height. Nothing is cropped. (With a flat flex-grow: 1, every tile gets the same
+// number of extra pixels, which stretches a narrow portrait far more than the landscape
+// beside it, and a portrait alone on a row was stretched to the full width.)
 const GridWrapper = styled.div`
   display: flex;
   flex-wrap: wrap;
   width: 100%;
   flex-direction: row;
+  /* Only reaches a row whose tiles all hit their growth cap: it centres the stranded photo
+     instead of leaving it against the left edge. A full row has no free space to place,
+     and the last row's is all taken by the filler below, so neither is affected. */
+  justify-content: center;
+
+  /* Soaks up the free space on the last row so its photos stay at the target height
+     instead of stretching to fill the width. */
+  &::after {
+    content: '';
+    flex: 1000000 1 0;
+  }
 
   @media (max-width: 768px) {
-      flex-direction: column;
-      width: 100vw;
+    flex-direction: column;
+    width: 100vw;
+
+    &::after {
+      display: none;
+    }
   }
-  /* &:last-child {
-    flex-grow: 1;
-  } */
 `;
 
 const ItemWrapper = styled.span`
-  height: 50vh;
-  flex-grow: 1;
+  flex: var(--ar) 1 calc(var(--ar) * ${DESKTOP_TILE_VH}vh);
+  max-width: calc(var(--ar) * ${DESKTOP_TILE_VH * MAX_ROW_GROWTH}vh);
   margin: 6px;
   /* Offsets the jump target so a scrolled-to photo doesn't sit under the sticky header. */
   scroll-margin-top: 80px;
-  /* A tile whose photo hasn't loaded has no intrinsic width, so without a floor the
-     timeline rail's jump lands hundreds of collapsed tiles in one row -- they end up with
-     no area, the browser never lazy-loads them, and they never gain a width. Reserving a
-     minimum breaks that deadlock. Loaded photos are wider than this at 50vh, so it has no
-     effect on the justified layout. */
-  min-width: 200px;
 
   @media (max-width: 768px) {
+    flex: none;
     width: 100%;
-    height: auto;
+    max-width: none;
     margin: 2px;
   }
 `;
 
-// display:contents keeps <picture> out of the layout entirely, so the <img> inside it still
-// sizes against ItemWrapper. Without it the picture box becomes the img's containing block,
-// min-width:100% resolves against a shrink-to-fit inline box, and the justified grid
-// collapses.
+// display:contents keeps <picture> out of the layout entirely, so the <img> inside it sizes
+// against ItemWrapper directly.
 const Picture = styled.picture`
   display: contents;
 `;
 
+// The tile decides the width; the image takes it and derives its height from --ar. That
+// gives the box its final size before the photo arrives, so rows never re-wrap as images
+// land. object-fit only matters for a clip whose real shape is not known yet.
 const FlexImage = styled.img`
-  /* The width/height attributes are presentational hints: without these two lines the
-     browser lays the tile out at the photo's full intrinsic width (5788px for a 24MP
-     original) and one photo fills the row. Overriding them back to auto keeps max-height
-     as the constraint, while the attributes still supply the aspect ratio -- which is what
-     reserves the tile's space before the image has loaded. */
-  width: auto;
+  display: block;
+  width: 100%;
   height: auto;
-  max-height: 100%;
-  min-width: 100%;
+  aspect-ratio: var(--ar);
   object-fit: cover;
-  vertical-align: bottom;
-
-  @media (max-width: 768px) {
-    width: 100%;
-    height: auto;
-  }
 `;
 
 // const ImageGrid = styled.div`

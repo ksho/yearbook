@@ -210,10 +210,11 @@ What a rate limiter would actually protect is the Vercel invoice, if someone ham
 - Displays images in flex layout with object-fit: cover
 - Receives `onImageClick` callback to trigger lightbox with selected image index
 - Renders each photo with a manifest entry as a `<picture>`: an AVIF source and a WebP srcset built from the manifest's tiers, with `width`/`height` set so the tile reserves its space before it loads
-- `sizes` is computed per photo from its aspect ratio, in `vh` -- tiles have a fixed 50vh height, so a portrait needs roughly half the pixels of a landscape. All of this lives in `lib/responsive.ts`
+- `sizes` is computed per photo from its aspect ratio, in `vh` -- tiles are laid out at a 50vh target height, so a portrait needs roughly half the pixels of a landscape. All of this lives in `lib/responsive.ts`
 - The first four tiles load eagerly at high priority; the rest are lazy
 - Anything without a manifest entry -- today only the clips -- falls back to a single `<img>` at `imageSizeMed`
-- Grid wrapper uses `flex-wrap: wrap` to create justified row layout on desktop, stacks vertically on mobile
+- Justified rows on desktop, one column on mobile. Each tile carries its aspect ratio as `--ar` and uses it as both `flex-grow` and (times 50vh) `flex-basis`, so every tile in a row scales by the same factor to fill the width: one shared height, no cropping. Growth is capped at 1.5x, so a photo stranded alone on a row (the next one too wide to fit beside it) sits centred at up to 1.5x size instead of being stretched to the full width. A `::after` filler keeps the last row at the target height
+- Row breaks are still the browser's greedy flex-wrap, so a stranded photo can still happen; it just no longer crops. Clips have no dimensions until they load, so their tile starts at 4:3 and resizes once the file arrives
 
 **LazyImage** (`components/LazyImage.tsx`):
 - Currently unused but available for progressive image loading
