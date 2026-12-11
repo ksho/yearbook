@@ -4,6 +4,7 @@ import { GetServerSidePropsContext } from 'next';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import AlbumContent, { photoDomId } from '../../components/AlbumContent';
+import AlbumFilters from '../../components/AlbumFilters';
 import TimelineRail from '../../components/TimelineRail';
 
 import styled, { ThemeProvider } from "styled-components";
@@ -11,6 +12,8 @@ import { lightTheme, darkTheme, GlobalStyles, THEMES } from '../../ThemeConfig';
 import { assetUrl } from '../../AssetConfig';
 import { formatKeyDate, keyDate, listAlbum, loadManifest, monthMarkers, MonthMarker } from '../../lib/photos';
 import { indexPhotos, largestTier, PhotoIndex, photoSlug, tierUrl } from '../../lib/responsive';
+import { AlbumFilter, applyFilter, filterFacets, isFiltered, NO_FILTER } from '../../lib/filters';
+import { FEATURES } from '../../lib/features';
 import Link from 'next/link';
 import { TopBar, MainContentWrapper, MainContent, Header, LightSwitch } from '../../components/SharedComponents';
 
@@ -64,8 +67,9 @@ const readPhotoHash = () => {
   return match ? decodeURIComponent(match[1]) : null;
 };
 
-const Album = ({ data: images, year, photos, avifMinWidth }: IAlbumProps) => {
+const Album = ({ data: allImages, year, photos, avifMinWidth }: IAlbumProps) => {
   const [theme, setTheme] = useState(THEMES.DARK.name);
+  const [filter, setFilter] = useState<AlbumFilter>(NO_FILTER);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState(0);
   const [autoplay, setAutoplay] = useState(false);
@@ -75,6 +79,25 @@ const Album = ({ data: images, year, photos, avifMinWidth }: IAlbumProps) => {
   const albumRef = useRef<AlbumContent>(null);
   // Bumped on every jump so an in-flight settle loop knows it has been superseded.
   const jumpToken = useRef(0);
+
+  // Everything below -- grid, timeline rail, lightbox, shared links -- works on `images`,
+  // the filtered list, so indices stay consistent between them. With the flag off, or no
+  // filter set, it is the album's own array.
+  const images = useMemo(
+    () => (FEATURES.albumFilters ? applyFilter(allImages ?? [], photos ?? {}, filter) : allImages),
+    [allImages, photos, filter]
+  );
+  const facets = useMemo(
+    () => filterFacets(allImages ?? [], photos ?? {}, filter),
+    [allImages, photos, filter]
+  );
+
+  const changeFilter = useCallback((next: AlbumFilter) => {
+    // Abandon any jump still re-pinning a tile: its index belongs to the old list.
+    jumpToken.current += 1;
+    setActiveMonth(null);
+    setFilter(next);
+  }, []);
 
   const markers = useMemo(() => monthMarkers(images ?? []), [images]);
   const slugs = useMemo(() => (images ?? []).map(photoSlug), [images]);
@@ -243,7 +266,7 @@ const Album = ({ data: images, year, photos, avifMinWidth }: IAlbumProps) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  if (!images) return <div>loading...</div>
+  if (!allImages || !images) return <div>loading...</div>
 
   const activeTheme = theme == THEMES.LIGHT.name ? lightTheme : darkTheme
 
@@ -262,8 +285,20 @@ const Album = ({ data: images, year, photos, avifMinWidth }: IAlbumProps) => {
               <LightSwitch onClick={toggleTheme}>{activeTheme.icon}</LightSwitch>
             </HeaderActions>
           </Header>
+          {FEATURES.albumFilters && (
+            <AlbumFilters filter={filter} facets={facets} onChange={changeFilter} />
+          )}
           <TimelineRail markers={markers} activeMonth={activeMonth} onJump={jumpToMonth} />
+          {FEATURES.albumFilters && images.length === 0 && isFiltered(filter) && (
+            <EmptyState>
+              Nothing in {year} matches.{' '}
+              <button type="button" onClick={() => changeFilter(NO_FILTER)}>show everything</button>
+            </EmptyState>
+          )}
           <AlbumContent
+            // AlbumContent copies its items into state and pages through them in batches, so
+            // a new list needs a fresh instance rather than new props.
+            key={`${filter.kind}|${filter.camera ?? ''}`}
             ref={albumRef}
             items={images}
             year={year}
@@ -322,6 +357,21 @@ const Album = ({ data: images, year, photos, avifMinWidth }: IAlbumProps) => {
     </ThemeProvider>
   );
 }
+
+const EmptyState = styled.p`
+  margin: 40px 6px;
+  opacity: 0.7;
+
+  button {
+    background: none;
+    border: none;
+    color: inherit;
+    cursor: pointer;
+    font: inherit;
+    padding: 0;
+    text-decoration: underline;
+  }
+`;
 
 const HeaderActions = styled.div`
   display: flex;

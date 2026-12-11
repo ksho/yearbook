@@ -223,6 +223,23 @@ What a rate limiter would actually protect is the Vercel invoice, if someone ham
 - Reusable styled-components used across pages
 - `TopBar`, `Header`, `LightSwitch`, `MainContentWrapper`, `MainContent`
 
+### Feature flags and album filters
+
+Flags live in `lib/features.ts` as plain booleans, flipped in code and shipped with a deploy.
+
+`albumFilters` (off) adds a filter bar under each album's header: all / photos / videos, and
+a camera picker. Filtering runs in the browser over the list `getServerSideProps` already
+sent (`lib/filters.ts`), and the grid, timeline rail and lightbox all work from the filtered
+list. Each control only shows when the album has something to choose between.
+
+- **Photo vs. video comes from the path** (`/video/`), because clips have no manifest entry
+  and 2020's are GIF data named `.webp`.
+- **The camera comes from the manifest's `exif.make`/`exif.model`**, via `cameraLabel()` in
+  `lib/responsive.ts`. A photo with no camera model in its manifest entry (or no entry at
+  all, like every clip) matches only "all cameras".
+- `indexPhotos()` now copies only the fields the page reads, plus `camera`, into page
+  props. Before this it passed whole manifest entries through, GPS coordinates included.
+
 ### Theme System
 
 **ThemeConfig.ts**:
