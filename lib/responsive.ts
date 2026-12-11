@@ -92,11 +92,11 @@ export function srcSetFor(
 // Below the 768px breakpoint the layout switches to one column at width:100%.
 export const DESKTOP_TILE_VH = 50
 
-// Each row scales up to fill the width, so the real width runs a little over height x
-// aspect -- by the same factor for every tile in a row, capped at 1.5x (MAX_ROW_GROWTH in
-// AlbumContent). Typical rows land at 5-15%; the allowance rounds up because guessing low
-// costs visible softness while guessing high usually lands on the same rung of the ladder
-// anyway.
+// Rows come out a little off the target height either way, by the same factor for every
+// tile in the row (lib/justify.ts). This estimate only serves the server-rendered HTML:
+// once the grid is measured, AlbumContent replaces it with each tile's exact width. The
+// allowance rounds up because guessing low costs visible softness while guessing high
+// usually lands on the same rung of the ladder anyway.
 const JUSTIFY_ALLOWANCE = 1.2
 
 export function sizesFor(photo: PhotoMeta): string {
