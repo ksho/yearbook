@@ -7,5 +7,5 @@
 export const FEATURES = {
   // Camera and photo/video filters above each album's grid. Off: the album renders exactly
   // as before, with no filter bar. See components/AlbumFilters.tsx and lib/filters.ts.
-  albumFilters: false,
+  albumFilters: true,
 }
