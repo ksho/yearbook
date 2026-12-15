@@ -338,8 +338,8 @@ What a rate limiter would actually protect is the Vercel invoice, if someone ham
 
 Flags live in `lib/features.ts` as plain booleans, flipped in code and shipped with a deploy.
 
-`albumFilters` (off) adds a filter bar under each album's header: all / photos / videos, and
-a camera picker. Filtering runs in the browser over the list `getServerSideProps` already
+`albumFilters` adds a filter bar under each album's header: all / photos / videos, a camera
+picker, and a tag picker. Filtering runs in the browser over the list `getServerSideProps` already
 sent (`lib/filters.ts`), and the grid, timeline rail and lightbox all work from the filtered
 list. Each control only shows when the album has something to choose between.
 
@@ -348,8 +348,20 @@ list. Each control only shows when the album has something to choose between.
 - **The camera comes from the manifest's `exif.make`/`exif.model`**, via `cameraLabel()` in
   `lib/responsive.ts`. A photo with no camera model in its manifest entry (or no entry at
   all, like every clip) matches only "all cameras".
-- `indexPhotos()` now copies only the fields the page reads, plus `camera`, into page
-  props. Before this it passed whole manifest entries through, GPS coordinates included.
+- **Tags are Lightroom keywords, narrowed to `APPROVED_TAGS` in `lib/tags.ts`.**
+  `derive-sizes.mjs` reads every keyword (XMP `dc:subject` and IPTC `Keywords`) into the
+  private manifest as `keywords`. They are never written into the public tier files --
+  `keepExif()` drops XMP and IPTC. `indexPhotos()` runs server-side and copies only approved
+  ones into the page, matched case-insensitively and shown in the list's spelling, so an
+  unapproved keyword (shorthand, a name, a street address) never reaches the browser. Adding
+  one to the list is the decision to show it. The tag picker appears once an album has a
+  photo with an approved tag.
+- **A year only has keywords once its manifest is rebuilt.** Manifests written before this
+  change have none. A plain re-run of `derive-sizes` re-reads every original's metadata and
+  rewrites the manifest without re-encoding anything; then upload the manifest with the
+  `aws s3 cp` in **Asset Management**. No image sync is needed.
+- `indexPhotos()` copies only the fields the page reads, plus `camera` and `tags`, into page
+  props. It used to pass whole manifest entries through, GPS coordinates included.
 
 ### Theme System
 

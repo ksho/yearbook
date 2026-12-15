@@ -24,7 +24,7 @@ import {
   smallestPoster,
   tierUrl,
 } from '../../lib/responsive';
-import { AlbumFilter, applyFilter, filterFacets, isFiltered, NO_FILTER } from '../../lib/filters';
+import { AlbumFilter, applyFilter, filterFacets, filterKey, isFiltered, NO_FILTER } from '../../lib/filters';
 import { FEATURES } from '../../lib/features';
 import Link from 'next/link';
 import { TopBar, MainContentWrapper, MainContent, Header, LightSwitch } from '../../components/SharedComponents';
@@ -421,7 +421,7 @@ const Album = ({ data: allImages, year, photos, avifMinWidth, clips }: IAlbumPro
           <AlbumContent
             // AlbumContent copies its items into state and pages through them in batches, so
             // a new list needs a fresh instance rather than new props.
-            key={`${filter.kind}|${filter.camera ?? ''}`}
+            key={filterKey(filter)}
             ref={albumRef}
             items={images}
             year={year}

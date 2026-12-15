@@ -1,5 +1,5 @@
 import styled from 'styled-components'
-import { AlbumFilter, FilterFacets, isFiltered, MediaKind, NO_FILTER } from '../lib/filters'
+import { AlbumFilter, FacetOption, FilterFacets, isFiltered, MediaKind, NO_FILTER } from '../lib/filters'
 
 interface IOwnProps {
   filter: AlbumFilter
@@ -14,10 +14,11 @@ const KINDS: { kind: MediaKind; label: string }[] = [
 ]
 
 // Sits under the album header. Each control only appears when the album has something to
-// choose between: a year with no clips gets no photo/video toggle, and one shot on a single
-// camera gets no camera picker. If neither applies, nothing renders at all.
+// choose between: a year with no clips gets no photo/video toggle, one shot on a single
+// camera gets no camera picker, and one with no approved tags gets no tag picker. If none
+// applies, nothing renders at all.
 export default function AlbumFilters({ filter, facets, onChange }: IOwnProps) {
-  if (!facets.showKinds && !facets.showCameras) return null
+  if (!facets.showKinds && !facets.showCameras && !facets.showTags) return null
 
   return (
     <Bar role="group" aria-label="Filter this album">
@@ -38,19 +39,23 @@ export default function AlbumFilters({ filter, facets, onChange }: IOwnProps) {
       )}
 
       {facets.showCameras && (
-        <CameraSelect
-          aria-label="Camera"
-          value={filter.camera ?? ''}
-          $active={filter.camera !== null}
-          onChange={(e) => onChange({ ...filter, camera: e.target.value || null })}
-        >
-          <option value="">all cameras</option>
-          {facets.cameras.map(({ camera, count }) => (
-            <option key={camera} value={camera}>
-              {camera} ({count})
-            </option>
-          ))}
-        </CameraSelect>
+        <FacetSelect
+          label="Camera"
+          allLabel="all cameras"
+          value={filter.camera}
+          options={facets.cameras}
+          onChange={(camera) => onChange({ ...filter, camera })}
+        />
+      )}
+
+      {facets.showTags && (
+        <FacetSelect
+          label="Tag"
+          allLabel="all tags"
+          value={filter.tag}
+          options={facets.tags}
+          onChange={(tag) => onChange({ ...filter, tag })}
+        />
       )}
 
       {isFiltered(filter) && (
@@ -59,6 +64,32 @@ export default function AlbumFilters({ filter, facets, onChange }: IOwnProps) {
         </Clear>
       )}
     </Bar>
+  )
+}
+
+interface IFacetSelectProps {
+  label: string
+  allLabel: string
+  value: string | null
+  options: FacetOption[]
+  onChange: (value: string | null) => void
+}
+
+function FacetSelect({ label, allLabel, value, options, onChange }: IFacetSelectProps) {
+  return (
+    <Select
+      aria-label={label}
+      value={value ?? ''}
+      $active={value !== null}
+      onChange={(e) => onChange(e.target.value || null)}
+    >
+      <option value="">{allLabel}</option>
+      {options.map(({ value: option, count }) => (
+        <option key={option} value={option}>
+          {option} ({count})
+        </option>
+      ))}
+    </Select>
   )
 }
 
@@ -100,7 +131,7 @@ const Count = styled.span`
   font-variant-numeric: tabular-nums;
 `
 
-const CameraSelect = styled.select<{ $active: boolean }>`
+const Select = styled.select<{ $active: boolean }>`
   /* The page background, not transparent: the open list inherits it, and a transparent
      select in dark mode drops down as light text on the OS's white menu. */
   background-color: ${({ theme }) => theme.body};

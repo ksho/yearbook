@@ -1,10 +1,10 @@
-// The album page's filters: photo/video and camera.
+// The album page's filters: photo/video, camera and tag.
 //
 // Client-safe, like lib/responsive.ts: the album page filters in the browser, over the key
 // list and photo index getServerSideProps already shipped. A year is at most a couple of
 // thousand items, so there is nothing to gain from a round trip.
 
-import { PhotoIndex, photoSlug } from './responsive'
+import { PhotoIndex, PhotoMeta, photoSlug } from './responsive'
 
 export type MediaKind = 'all' | 'photo' | 'video'
 
@@ -12,84 +12,107 @@ export interface AlbumFilter {
   kind: MediaKind
   // A label from cameraLabel(), or null for every camera.
   camera: string | null
+  // An entry from APPROVED_TAGS in lib/tags.ts, or null for everything.
+  tag: string | null
 }
 
-export const NO_FILTER: AlbumFilter = { kind: 'all', camera: null }
+export const NO_FILTER: AlbumFilter = { kind: 'all', camera: null, tag: null }
 
-export const isFiltered = (filter: AlbumFilter) => filter.kind !== 'all' || filter.camera !== null
+export const isFiltered = (filter: AlbumFilter) =>
+  filter.kind !== 'all' || filter.camera !== null || filter.tag !== null
+
+// Stable across renders and distinct for every filter -- AlbumContent is keyed on it.
+export const filterKey = (filter: AlbumFilter) =>
+  JSON.stringify([filter.kind, filter.camera, filter.tag])
 
 // Clips live under {year}/video/webp and stills under {year}/200px -- see listAlbum(). The
 // path is the only reliable signal: clips have no manifest entry, and 2020's are GIF data
 // with a .webp name, so neither the manifest nor the extension can tell them apart.
 export const isClip = (key: string) => key.includes('/video/')
 
-const matchesKind = (key: string, kind: MediaKind) =>
-  kind === 'all' || (kind === 'video') === isClip(key)
-
-// Clips never match a camera: they have no manifest entry, so no EXIF was ever read for them.
-const matchesCamera = (key: string, photos: PhotoIndex, camera: string | null) =>
-  camera === null || photos[photoSlug(key)]?.camera === camera
+// Whether one item passes each filter on its own. Clips never match a camera or a tag:
+// they have no manifest entry, so no metadata was ever read for them.
+function matches(key: string, meta: PhotoMeta | undefined, filter: AlbumFilter) {
+  return {
+    kind: filter.kind === 'all' || (filter.kind === 'video') === isClip(key),
+    camera: filter.camera === null || meta?.camera === filter.camera,
+    tag: filter.tag === null || (meta?.tags?.includes(filter.tag) ?? false),
+  }
+}
 
 export function applyFilter(keys: string[], photos: PhotoIndex, filter: AlbumFilter): string[] {
   if (!isFiltered(filter)) return keys
 
-  return keys.filter(
-    (key) => matchesKind(key, filter.kind) && matchesCamera(key, photos, filter.camera)
-  )
+  return keys.filter((key) => {
+    const m = matches(key, photos[photoSlug(key)], filter)
+    return m.kind && m.camera && m.tag
+  })
 }
 
-export interface CameraOption {
-  camera: string
+export interface FacetOption {
+  value: string
   count: number
 }
 
 export interface FilterFacets {
-  // Counts under the current camera choice, so "videos 0" says what clicking it would show.
+  // Each control is counted under the other two, so a number says what choosing it would
+  // show from where you are now -- "videos 0" with a camera picked, for instance.
   kinds: Record<MediaKind, number>
-  // Every camera in the album, busiest first, counted under the current photo/video
-  // choice. A camera with nothing to show still stays listed, at zero, so the menu does
-  // not rearrange itself or empty out when "videos" is picked.
-  cameras: CameraOption[]
+  // Every camera and every approved tag in the album, most-used first across the whole
+  // album. One with nothing to show under the current filters stays listed at zero, so a
+  // menu does not rearrange itself or empty out as the other controls change.
+  cameras: FacetOption[]
+  tags: FacetOption[]
   // Whether each control is worth showing at all. Decided from the whole album, not the
-  // filtered view, so picking a camera never makes the photo/video control vanish.
+  // filtered view, so picking one filter never makes another control vanish.
   showKinds: boolean
   showCameras: boolean
+  showTags: boolean
 }
+
+// value -> [count under the other filters, count across the album]
+type Tally = Map<string, [number, number]>
+
+function bump(tally: Tally, value: string, counted: boolean) {
+  const counts = tally.get(value) ?? [0, 0]
+  if (counted) counts[0] += 1
+  counts[1] += 1
+  tally.set(value, counts)
+}
+
+const toOptions = (tally: Tally): FacetOption[] =>
+  Array.from(tally)
+    .sort(([a, [, aTotal]], [b, [, bTotal]]) => bTotal - aTotal || a.localeCompare(b))
+    .map(([value, [count]]) => ({ value, count }))
 
 export function filterFacets(keys: string[], photos: PhotoIndex, filter: AlbumFilter): FilterFacets {
   const kinds: Record<MediaKind, number> = { all: 0, photo: 0, video: 0 }
-  // camera -> [count under the photo/video choice, count across the album]
-  const cameraCounts = new Map<string, [number, number]>()
+  const cameras: Tally = new Map()
+  const tags: Tally = new Map()
   let clips = 0
 
   for (const key of keys) {
+    const meta = photos[photoSlug(key)]
     const clip = isClip(key)
-    const camera = photos[photoSlug(key)]?.camera
+    const m = matches(key, meta, filter)
     if (clip) clips += 1
 
-    if (matchesCamera(key, photos, filter.camera)) {
+    if (m.camera && m.tag) {
       kinds.all += 1
       kinds[clip ? 'video' : 'photo'] += 1
     }
-
-    if (camera) {
-      const counts = cameraCounts.get(camera) ?? [0, 0]
-      if (matchesKind(key, filter.kind)) counts[0] += 1
-      counts[1] += 1
-      cameraCounts.set(camera, counts)
-    }
+    if (meta?.camera) bump(cameras, meta.camera, m.kind && m.tag)
+    for (const tag of meta?.tags ?? []) bump(tags, tag, m.kind && m.camera)
   }
-
-  // Ordered by the album-wide count so the menu holds still as the counts change.
-  const cameras = Array.from(cameraCounts)
-    .sort(([a, [, aTotal]], [b, [, bTotal]]) => bTotal - aTotal || a.localeCompare(b))
-    .map(([camera, [count]]) => ({ camera, count }))
 
   return {
     kinds,
-    cameras,
+    cameras: toOptions(cameras),
+    tags: toOptions(tags),
     showKinds: clips > 0 && clips < keys.length,
     // One camera, or none recorded, leaves nothing to choose between.
-    showCameras: cameraCounts.size > 1,
+    showCameras: cameras.size > 1,
+    // A single tag is still a choice: those photos, or everything.
+    showTags: tags.size > 0,
   }
 }

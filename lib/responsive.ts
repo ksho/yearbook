@@ -5,6 +5,7 @@
 // in lib/photos.ts, which imports its types from here rather than the other way round.
 
 import { assetUrl, prefixed } from '../AssetConfig'
+import { approvedTags } from './tags'
 
 export interface PhotoMeta {
   name: string
@@ -20,6 +21,8 @@ export interface PhotoMeta {
   // "Canon EOS R5", from the manifest's EXIF via cameraLabel(). Absent when the file
   // carried no camera model.
   camera?: string
+  // Lightroom keywords on the approved list in lib/tags.ts. Absent when there are none.
+  tags?: string[]
 }
 
 // The EXIF block derive-sizes.mjs writes into each manifest entry. Only the fields read
@@ -30,8 +33,10 @@ interface ManifestExif {
 }
 
 // A photo as the manifest file stores it, before indexPhotos() trims it for the browser.
-export interface ManifestPhoto extends Omit<PhotoMeta, 'camera'> {
+export interface ManifestPhoto extends Omit<PhotoMeta, 'camera' | 'tags'> {
   exif?: ManifestExif
+  // Every Lightroom keyword, approved or not. Server-side only.
+  keywords?: string[]
 }
 
 export interface AlbumManifest {
@@ -65,13 +70,15 @@ export function cameraLabel(exif: ManifestExif | undefined): string | null {
 // Runs in getServerSideProps, so whatever it returns is serialised into the page. It
 // copies only what the grid, lightbox and filters read: the manifest's EXIF includes GPS
 // coordinates for every photo, and passing entries through whole would ship them all.
+// Keywords are narrowed to the approved list for the same reason.
 // Keys are omitted rather than set to undefined, which Next refuses to serialise.
 export function indexPhotos(manifest: AlbumManifest | null): PhotoIndex {
   if (!manifest) return {}
 
   const index: PhotoIndex = {}
-  for (const { name, width, height, tiers, widths, animated, exif } of manifest.photos) {
+  for (const { name, width, height, tiers, widths, animated, exif, keywords } of manifest.photos) {
     const camera = cameraLabel(exif)
+    const tags = approvedTags(keywords)
     index[name] = {
       name,
       width,
@@ -80,6 +87,7 @@ export function indexPhotos(manifest: AlbumManifest | null): PhotoIndex {
       widths,
       ...(animated ? { animated: true } : {}),
       ...(camera ? { camera } : {}),
+      ...(tags.length ? { tags } : {}),
     }
   }
   return index
