@@ -9,8 +9,20 @@ import TimelineRail from '../../components/TimelineRail';
 import styled, { ThemeProvider } from "styled-components";
 import { lightTheme, darkTheme, GlobalStyles, THEMES } from '../../ThemeConfig';
 import { assetUrl } from '../../AssetConfig';
-import { formatKeyDate, keyDate, listAlbum, loadManifest, monthMarkers, MonthMarker } from '../../lib/photos';
-import { indexPhotos, largestTier, PhotoIndex, photoSlug, tierUrl } from '../../lib/responsive';
+import { formatKeyDate, keyDate, listAlbum, loadClipManifest, loadManifest, monthMarkers, MonthMarker } from '../../lib/photos';
+import {
+  ClipIndex,
+  clipSources,
+  DEFAULT_LOOP_SECONDS,
+  indexClips,
+  indexPhotos,
+  largestPoster,
+  largestTier,
+  PhotoIndex,
+  photoSlug,
+  smallestPoster,
+  tierUrl,
+} from '../../lib/responsive';
 import Link from 'next/link';
 import { TopBar, MainContentWrapper, MainContent, Header, LightSwitch } from '../../components/SharedComponents';
 
@@ -20,6 +32,7 @@ import Counter from "yet-another-react-lightbox/plugins/counter";
 import Fullscreen from "yet-another-react-lightbox/plugins/fullscreen";
 import Slideshow from "yet-another-react-lightbox/plugins/slideshow";
 import Thumbnails from "yet-another-react-lightbox/plugins/thumbnails";
+import Video from "yet-another-react-lightbox/plugins/video";
 import Zoom from "yet-another-react-lightbox/plugins/zoom";
 import "yet-another-react-lightbox/styles.css";
 import "yet-another-react-lightbox/plugins/captions.css";
@@ -32,14 +45,28 @@ interface IAlbumProps {
   // Empty for any year that has not been through scripts/derive-sizes.mjs yet.
   photos: PhotoIndex,
   avifMinWidth: number | null,
+  // Empty for any year whose clips have not been through scripts/derive-clips.mjs.
+  clips: ClipIndex,
+}
+
+// Which of the encoded loop lengths the grid plays. Every length is uploaded, so changing
+// this needs only a redeploy (Vercel applies env changes to new deployments). Anything that is
+// not a positive number means the default.
+function loopSeconds(): number {
+  const seconds = Number(process.env.CLIP_LOOP_SECONDS)
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : DEFAULT_LOOP_SECONDS
 }
 
 export async function getServerSideProps(context: GetServerSidePropsContext) {
   const aid = String(context.query.aid)
 
-  // The listing and the manifest are independent reads, and the manifest is allowed to be
-  // absent -- loadManifest resolves to null rather than throwing for an unprocessed year.
-  const [data, manifest] = await Promise.all([listAlbum(aid), loadManifest(aid)])
+  // The listing and the manifests are independent reads, and either manifest is allowed to
+  // be absent -- both resolve to null rather than throwing for an unprocessed year.
+  const [data, manifest, clipManifest] = await Promise.all([
+    listAlbum(aid),
+    loadManifest(aid),
+    loadClipManifest(aid),
+  ])
 
   return {
     props: {
@@ -47,6 +74,7 @@ export async function getServerSideProps(context: GetServerSidePropsContext) {
       year: aid,
       photos: indexPhotos(manifest),
       avifMinWidth: manifest?.avifMinWidth ?? null,
+      clips: indexClips(clipManifest, loopSeconds()),
     },
   };
 }
@@ -59,18 +87,30 @@ const HEADER_OFFSET = 80;
 const QUIET_MS = 2500;
 const MAX_PIN_MS = 30000;
 
+// How long after a lightbox slide appears to check that its clip started (see
+// startCurrentVideo). The plugin's own play() has settled by then, and it is well inside the
+// second for which Safari carries a click's permission to play sound into a timer.
+const START_CHECK_MS = 300;
+
+// Marks a lightbox clip muted by startCurrentVideo, so the volume listener can tell that
+// mute from the viewer's own.
+const AUTO_MUTED = 'autoMuted';
+
 const readPhotoHash = () => {
   const match = /#photo=([^&]+)/.exec(window.location.hash);
   return match ? decodeURIComponent(match[1]) : null;
 };
 
-const Album = ({ data: images, year, photos, avifMinWidth }: IAlbumProps) => {
+const Album = ({ data: images, year, photos, avifMinWidth, clips }: IAlbumProps) => {
   const [theme, setTheme] = useState(THEMES.DARK.name);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState(0);
   const [autoplay, setAutoplay] = useState(false);
   const [activeMonth, setActiveMonth] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
+  // Whether lightbox clips play with sound: on until the viewer mutes one, then remembered
+  // for the clips after it, as long as the page is open.
+  const [lightboxSound, setLightboxSound] = useState(true);
 
   const albumRef = useRef<AlbumContent>(null);
   // Bumped on every jump so an in-flight settle loop knows it has been superseded.
@@ -86,8 +126,37 @@ const Album = ({ data: images, year, photos, avifMinWidth }: IAlbumProps) => {
   const slides = useMemo(
     () =>
       (images ?? []).map((path: string) => {
-        const meta = photos?.[photoSlug(path)];
+        const slug = photoSlug(path);
+        const meta = photos?.[slug];
+        const clip = path.endsWith('.mp4') ? clips?.[slug] : undefined;
         const title = formatKeyDate(path) ?? undefined;
+
+        // A real video slide: controls, seeking, sound one tap away. It plays the whole clip,
+        // where the grid only loops the middle of it, sized for the screen (see clipSources).
+        // The poster is the loop's first frame, so it can differ from the clip's opening.
+        // The thumbnail is the smallest poster; before this, a clip's thumbnail was the clip
+        // itself, so opening the strip on a year with clips downloaded every one in full.
+        if (clip) {
+          return {
+            type: 'video' as const,
+            width: clip.width,
+            height: clip.height,
+            poster: largestPoster(year, clip),
+            thumbnail: smallestPoster(year, clip),
+            title,
+            sources: clipSources(year, clip),
+          };
+        }
+
+        // Listed as an MP4 but missing from the clip manifest, which only happens when the
+        // manifest could not be read: play the listed file, with no poster to show first.
+        if (path.endsWith('.mp4')) {
+          return {
+            type: 'video' as const,
+            title,
+            sources: [{ src: assetUrl(path), type: 'video/mp4' }],
+          };
+        }
 
         if (!meta) {
           return {
@@ -110,7 +179,7 @@ const Album = ({ data: images, year, photos, avifMinWidth }: IAlbumProps) => {
           })),
         };
       }),
-    [images, photos, year]
+    [images, photos, clips, year]
   );
 
   const toggleTheme = () => {
@@ -191,6 +260,60 @@ const Album = ({ data: images, year, photos, avifMinWidth }: IAlbumProps) => {
     });
   }, []);
 
+  // Runs just after each lightbox slide appears, and starts its clip if the plugin's own
+  // play() did not. Two ways that happens:
+  //
+  // - Safari leaves the clip black at 0:00. The Video plugin calls play() as it creates the
+  //   element, and WebKit marks it playing but never starts loading a preload="none" video
+  //   started that early (reproduced in WebKit, December 2026; Chrome loads it). A load()
+  //   and a fresh play() get it going.
+  // - The browser refused to play it with sound. Opening a clip is a click or a key press,
+  //   which normally allows sound; "play the year" advancing on its own, or a #photo= link
+  //   opened cold, is not. Then it plays muted rather than not at all -- otherwise the
+  //   slideshow would stall -- and the viewer's sound setting is left as it was.
+  //
+  // Anything else -- loading, playing, or refused even muted (Safari in Low Power Mode, which
+  // then shows the poster and its play button) -- is left alone. Non-current slides are
+  // `inert`, which is how the current one is found.
+  const startCurrentVideo = useCallback(() => {
+    setTimeout(() => {
+      const video = document.querySelector<HTMLVideoElement>('.yarl__slide:not([inert]) video');
+      if (!video || video.ended) return;
+
+      const stalled =
+        !video.paused &&
+        video.readyState === HTMLMediaElement.HAVE_NOTHING &&
+        video.networkState !== HTMLMediaElement.NETWORK_LOADING;
+      const notStarted = video.paused && video.currentTime === 0;
+      if (!stalled && !notStarted) return;
+
+      if (stalled) video.load();
+      video.play().catch((error: unknown) => {
+        if (!(error instanceof DOMException) || error.name !== 'NotAllowedError' || video.muted) return;
+        video.dataset[AUTO_MUTED] = '1';
+        video.muted = true;
+        video.play().catch(() => {});
+      });
+    }, START_CHECK_MS);
+  }, []);
+
+  // Follows the viewer's mute button, and only theirs: a mute done above, for a refusal, is
+  // flagged and skipped. volumechange does not bubble, so this listens in the capture phase.
+  useEffect(() => {
+    if (!lightboxOpen) return;
+    const onVolumeChange = (event: Event) => {
+      const video = event.target;
+      if (!(video instanceof HTMLVideoElement) || !video.closest('.yarl__root')) return;
+      if (video.dataset[AUTO_MUTED]) {
+        delete video.dataset[AUTO_MUTED];
+        return;
+      }
+      setLightboxSound(!video.muted);
+    };
+    document.addEventListener('volumechange', onVolumeChange, true);
+    return () => document.removeEventListener('volumechange', onVolumeChange, true);
+  }, [lightboxOpen]);
+
   const openLightbox = useCallback((index: number) => {
     setAutoplay(false);
     setLightboxIndex(index);
@@ -269,6 +392,7 @@ const Album = ({ data: images, year, photos, avifMinWidth }: IAlbumProps) => {
             year={year}
             photos={photos}
             avifMinWidth={avifMinWidth}
+            clips={clips}
             onImageClick={openLightbox}
             onVisibleIndexChange={onVisibleIndexChange}
           />
@@ -284,9 +408,25 @@ const Album = ({ data: images, year, photos, avifMinWidth }: IAlbumProps) => {
             }}
             index={lightboxIndex}
             slides={slides}
-            plugins={[Captions, Counter, Fullscreen, Slideshow, Thumbnails, Zoom]}
+            plugins={[Captions, Counter, Fullscreen, Slideshow, Thumbnails, Video, Zoom]}
+            // Sound on unless the viewer has muted a clip; startCurrentVideo falls back to
+            // muted where the browser refuses sound.
+            //
+            // No `loop`, deliberately, though the grid loops. The slideshow holds on a video
+            // slide while it plays and moves on when it publishes "complete", on `ended`. A
+            // looping video never ends, so "play the year" would stall on the first clip.
+            //
+            // preload 'none' because the lightbox renders the slides either side of the
+            // current one: without it, opening a photo next to a clip buffered that clip's
+            // largest tier (10 s of it, measured) for a slide nobody had moved to. The current
+            // slide still starts at once -- autoPlay calls play(), which overrides it -- except
+            // in Safari, which needs startCurrentVideo() above. 'metadata' also fixes Safari,
+            // but costs about 5 s of every clip within two slides of the one on screen.
+            video={{ autoPlay: true, controls: true, playsInline: true, muted: !lightboxSound, preload: 'none' }}
             on={{
+              entered: startCurrentVideo,
               view: ({ index }) => {
+                startCurrentVideo();
                 setLightboxIndex(index);
                 const slug = slugs[index];
                 if (slug) history.replaceState(null, '', `#photo=${encodeURIComponent(slug)}`);

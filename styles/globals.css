@@ -14,3 +14,12 @@ a {
 * {
   box-sizing: border-box;
 }
+
+/* A clip in the lightbox starts below the caption strip and toolbar instead of under them.
+   Safari draws a video's volume, fullscreen and picture-in-picture controls along its top
+   edge, and with the video under the strip, reaching for them put the pointer on the strip:
+   Safari took that as leaving the video, hid the controls, and nothing could be muted.
+   64px is the toolbar's height, the taller of the two. Photos keep the full height. */
+.yarl__slide:has(> .yarl__video_container) {
+  padding-top: 64px;
+}
