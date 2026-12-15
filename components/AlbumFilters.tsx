@@ -13,7 +13,7 @@ const KINDS: { kind: MediaKind; label: string }[] = [
   { kind: 'video', label: 'videos' },
 ]
 
-// Sits under the album header. Each control only appears when the album has something to
+// Sits beside the album title, in the header. Each control only appears when the album has something to
 // choose between: a year with no clips gets no photo/video toggle, one shot on a single
 // camera gets no camera picker, and one with no approved tags gets no tag picker. If none
 // applies, nothing renders at all.
@@ -98,7 +98,7 @@ const Bar = styled.div`
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin: 0 6px 10px;
+  margin: 6px;
   font-size: 12px;
   letter-spacing: 0.06em;
 `
@@ -120,6 +120,7 @@ const Pill = styled.button<{ $active: boolean }>`
   opacity: ${({ $active }) => ($active ? 1 : 0.65)};
   padding: 5px 11px;
   transition: opacity 0.2s ease;
+  white-space: nowrap;
 
   &:hover {
     opacity: 1;

@@ -338,7 +338,7 @@ What a rate limiter would actually protect is the Vercel invoice, if someone ham
 
 Flags live in `lib/features.ts` as plain booleans, flipped in code and shipped with a deploy.
 
-`albumFilters` adds a filter bar under each album's header: all / photos / videos, a camera
+`albumFilters` adds filters beside each album's title (on their own row on phones): all / photos / videos, a camera
 picker, and a tag picker. Filtering runs in the browser over the list `getServerSideProps` already
 sent (`lib/filters.ts`), and the grid, timeline rail and lightbox all work from the filtered
 list. Each control only shows when the album has something to choose between.

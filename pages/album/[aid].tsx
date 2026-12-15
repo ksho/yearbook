@@ -399,18 +399,22 @@ const Album = ({ data: allImages, year, photos, avifMinWidth, clips }: IAlbumPro
       <TopBar></TopBar>
       <MainContentWrapper id='page-main-grid'>
         <MainContent>
-          <Header>
-            <h1 style={{ margin: '6px'}}><Link href='/'>←</Link> { year }</h1>
+          <AlbumHeader>
+            <TitleRow>
+              <h1 style={{ margin: '6px'}}><Link href='/'>←</Link> { year }</h1>
+              {FEATURES.albumFilters && (
+                <FiltersSlot>
+                  <AlbumFilters filter={filter} facets={facets} onChange={changeFilter} />
+                </FiltersSlot>
+              )}
+            </TitleRow>
             <HeaderActions>
               <PlayButton type="button" onClick={playTheYear} title={`Play all ${images.length} in order`}>
                 ▶ play the year
               </PlayButton>
               <LightSwitch onClick={toggleTheme}>{activeTheme.icon}</LightSwitch>
             </HeaderActions>
-          </Header>
-          {FEATURES.albumFilters && (
-            <AlbumFilters filter={filter} facets={facets} onChange={changeFilter} />
-          )}
+          </AlbumHeader>
           <TimelineRail markers={markers} activeMonth={activeMonth} onJump={jumpToMonth} />
           {FEATURES.albumFilters && images.length === 0 && isFiltered(filter) && (
             <EmptyState>
@@ -513,7 +517,38 @@ const EmptyState = styled.p`
   }
 `;
 
+// The filters sit beside the title, taking whatever width the header's actions leave, and
+// wrap under the title when that runs out. On a phone that leftover is too narrow to hold
+// even the photo/video buttons, so below the breakpoint TitleRow steps out of the layout
+// and the filters move to a full-width row under the title and the actions.
+const AlbumHeader = styled(Header)`
+  @media (max-width: 768px) {
+    flex-wrap: wrap;
+  }
+`;
+
+const TitleRow = styled.div`
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
+  min-width: 0;
+
+  @media (max-width: 768px) {
+    display: contents;
+  }
+`;
+
+const FiltersSlot = styled.div`
+  @media (max-width: 768px) {
+    order: 1;
+    flex-basis: 100%;
+  }
+`;
+
 const HeaderActions = styled.div`
+  align-self: flex-start;
   display: flex;
   align-items: center;
   gap: 4px;
