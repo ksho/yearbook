@@ -1,4 +1,5 @@
 import { GetObjectCommand, S3Client, paginateListObjectsV2 } from '@aws-sdk/client-s3'
+import { getCache, waitUntil } from '@vercel/functions'
 
 import { prefixed } from '../AssetConfig'
 import { AlbumManifest, ClipManifest } from './responsive'
@@ -60,11 +61,51 @@ async function listKeys(prefix: string): Promise<string[]> {
   return keys
 }
 
-// The home page lists every year at once, so without this each page load would fan out
-// 15 paginated bucket listings. Keys only change when new photos are uploaded, so a short
-// process-local TTL is plenty -- and it resets on every deploy anyway.
-const CACHE_TTL_MS = 5 * 60 * 1000
-const cache = new Map<string, { at: number; keys: string[] }>()
+// The home page lists every year at once: 45 bucket listings, three per year, before it can
+// send a byte. Two caches sit in front of that.
+//
+// The first is this process-local map. It is the fastest, but on a site with a handful of
+// visitors a day most requests land on a fresh instance, where it is empty.
+//
+// The second is Vercel's Runtime Cache, shared by every instance in a region and kept across
+// deploys, so a cold instance reads 15 small entries instead of listing the bucket. It was
+// picked over caching the page at Vercel's CDN (s-maxage) so that nothing gated is ever held
+// in a cache that answers before the function does. Off Vercel, getCache() is an in-memory
+// stand-in, so local dev behaves as it always has.
+//
+// A listing older than FRESH_MS is still served, and refreshed in the background. So nobody
+// waits on S3 unless both caches are empty, and a newly uploaded year shows up on the first
+// page view after the one that triggered the refresh.
+const FRESH_MS = 5 * 60 * 1000
+const SHARED_TTL_SECONDS = 30 * 24 * 60 * 60
+const CACHE_TTL_MS = FRESH_MS
+
+interface Listing { at: number; keys: string[] }
+
+const cache = new Map<string, Listing>()
+const refreshing = new Map<string, Promise<string[]>>()
+
+// Carries the key prefix so that a prefix change can never be answered with the old layout.
+const sharedKey = (year: string) => `listing:${prefixed(year)}`
+
+// The shared cache is an optimisation. If it is unreachable the site lists S3 as before.
+async function readShared(year: string): Promise<Listing | null> {
+  try {
+    const value = (await getCache().get(sharedKey(year))) as Listing | null
+    return value && Array.isArray(value.keys) && typeof value.at === 'number' ? value : null
+  } catch (error) {
+    console.warn(`shared listing cache read failed for ${year}:`, error)
+    return null
+  }
+}
+
+async function writeShared(year: string, listing: Listing): Promise<void> {
+  try {
+    await getCache().set(sharedKey(year), listing, { ttl: SHARED_TTL_SECONDS })
+  } catch (error) {
+    console.warn(`shared listing cache write failed for ${year}:`, error)
+  }
+}
 
 export const fileName = (key: string) => key.split('/').pop() ?? key
 
@@ -181,12 +222,17 @@ function preferBestFormat(keys: string[]): string[] {
   return Array.from(best.values())
 }
 
-export async function listAlbum(year: string): Promise<string[]> {
-  const hit = cache.get(year)
-  if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
-    return hit.keys
-  }
+// One listing per year at a time per instance, however many requests ask for it.
+function refreshAlbum(year: string): Promise<string[]> {
+  const running = refreshing.get(year)
+  if (running) return running
 
+  const run = fetchAlbum(year).finally(() => refreshing.delete(year))
+  refreshing.set(year, run)
+  return run
+}
+
+async function fetchAlbum(year: string): Promise<string[]> {
   const [photos, mp4s, webps] = await Promise.all([
     listLocalOrRemote(`${year}/200px`),
     listLocalOrRemote(`${year}/video/full/800px`),
@@ -205,9 +251,44 @@ export async function listAlbum(year: string): Promise<string[]> {
   // either folder, so there is nothing there to collapse.
   const videos = mp4s.length ? mp4s : webps
   const keys = videos.concat(preferBestFormat(photos)).sort(byFileName)
-  cache.set(year, { at: Date.now(), keys })
+  const listing = { at: Date.now(), keys }
+  cache.set(year, listing)
+
+  // A local preview reads a folder on disk, which must never be stored as the bucket's listing.
+  if (!process.env.YEARBOOK_MANIFEST_DIR) await writeShared(year, listing)
 
   return keys
+}
+
+export async function listAlbum(year: string): Promise<string[]> {
+  const isFresh = (listing: Listing) => Date.now() - listing.at < FRESH_MS
+
+  let listing = cache.get(year)
+  if (listing && isFresh(listing)) return listing.keys
+
+  if (process.env.YEARBOOK_MANIFEST_DIR) return refreshAlbum(year)
+
+  // Nothing in this instance, or only something stale: see whether another instance has
+  // listed the year more recently before going to S3.
+  const shared = await readShared(year)
+  if (shared && (!listing || shared.at > listing.at)) {
+    listing = shared
+    cache.set(year, shared)
+  }
+
+  if (!listing) return refreshAlbum(year)
+
+  if (!isFresh(listing)) {
+    // waitUntil keeps the function alive to finish this after the response has gone out.
+    // A failed refresh leaves the stale listing in place, which is still a working page.
+    waitUntil(
+      refreshAlbum(year).catch((error) => {
+        console.error(`background listing refresh failed for ${year}:`, error)
+      })
+    )
+  }
+
+  return listing.keys
 }
 
 // Every key across all 15 years is named YYYYMMDD-... -- both the stills
