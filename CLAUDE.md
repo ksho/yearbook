@@ -356,6 +356,7 @@ clean prefix it never fires; it is there so a stray old file can never bring a d
 | `CLIP_LOOP_SECONDS` | Which grid loop length to serve, from those encoded (8, 12, 20, 24). Default 12. Server-side, so a change needs a redeploy but no rebuild of assets |
 
 The `NEXT_PUBLIC_*` pair is inlined at build time, so on Vercel a change needs a redeploy.
+- Listings are cached twice in `listAlbum()`: in the instance's memory, and in Vercel's Runtime Cache (`getCache()` from `@vercel/functions`), which every instance shares and which survives deploys. The home page needs 45 listings, and on a quiet site most visits land on a fresh instance with empty memory. A listing older than five minutes is still served and refreshed in the background with `waitUntil`, so a new upload appears on the page view after the one that triggered the refresh. The page itself is deliberately not cached at Vercel's CDN, so nothing gated sits in a cache in front of the function. Manifests are still cached in memory only. Off Vercel the runtime cache is an in-memory stand-in and logs `Runtime Cache unavailable in this environment`
 - Listing is paginated via `paginateListObjectsV2` -- a bare `ListObjectsV2` silently caps at 1000 keys, and the larger years are already past 700
 
 ### Asset delivery (CloudFront)
@@ -376,6 +377,8 @@ Cache-Control: public, max-age=86400, stale-while-revalidate=604800
 Deliberately **not** `immutable`, and deliberately a day rather than a year: old shots get re-edited and re-uploaded in place, especially around December/January, so updates have to be able to propagate. A viewer sees a re-edited photo within a day on their own, and `stale-while-revalidate` means they get the cached copy instantly while the new one fetches in the background.
 
 This lines up with the edge, which also holds one day -- because S3 sends no `Cache-Control`, CloudFront falls back to the `CachingOptimized` cache policy's 86400s `DefaultTTL`.
+
+**The thumbnail tiers are the exception: the edge holds them for 30 days.** Two cache behaviours, `v2/*/120px/*` and `v2/*/200px/*`, use cache policy `1e739236-3eb3-46e5-80ef-fc7298854123` (`yearbook-thumbs-30d`) with the same response headers policy, so the browser still sees the one-day header above. `*` crosses `/`, so the 200px pattern also covers the clip posters in `loop/{N}s/poster/200px/`. Added in December 2026: with a one-day edge and a few visitors a day, the home page's 216 up-front thumbnails mostly went back to S3 at 0.6-0.8 s each. The cost is that a re-edited photo's thumbnail no longer refreshes on its own within a day, so the invalidation below is required after a re-edit, not optional. 30 days is a ceiling, not a promise: CloudFront can drop rarely requested objects sooner.
 
 To push an update out immediately rather than waiting a day, invalidate the edge:
 

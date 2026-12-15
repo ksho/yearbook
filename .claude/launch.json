@@ -9,6 +9,12 @@
       "autoPort": true
     },
     {
+      "name": "yearbook-dev-ungated",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": ["-c", "SITE_GATE_DISABLED=true npx next dev -p 3002"],
+      "port": 3002
+    },
+    {
       "name": "yearbook-demo",
       "runtimeExecutable": "bash",
       "runtimeArgs": ["-c", "NEXT_DIST_DIR=.next-demo npx next start"],
