@@ -137,6 +137,10 @@ interface IYearPreview {
   // because the grid holds an order of magnitude more shots in the same space.
   strip: string[],
   grid: string[],
+  // How much is in the year, for the "open" link under its description. Both are 0 when
+  // the listing failed, and the link then leaves the counts out.
+  photos: number,
+  clips: number,
 }
 
 interface IHomeProps {
@@ -154,15 +158,21 @@ export async function getServerSideProps() {
         // Stills only. A clip has no small size -- it is one animated file, 5-8 MB on
         // average and up to 16 MB -- so a single one sampled into the grid would outweigh
         // the other 71 tiles several times over, all to play in a 34px square.
-        const keys = (await listAlbum(year)).filter((key) => !key.includes('/video/'));
+        const all = await listAlbum(year);
+        const keys = all.filter((key) => !key.includes('/video/'));
         return [
           year,
-          { strip: spreadSample(keys, STRIP_COUNT), grid: spreadSample(keys, GRID_COUNT) },
+          {
+            strip: spreadSample(keys, STRIP_COUNT),
+            grid: spreadSample(keys, GRID_COUNT),
+            photos: keys.length,
+            clips: all.length - keys.length,
+          },
         ] as const;
       } catch {
         // A year that fails to list just renders without its strip -- the descriptions,
         // which are the point of this page, still come through.
-        return [year, { strip: [], grid: [] }] as const;
+        return [year, { strip: [], grid: [], photos: 0, clips: 0 }] as const;
       }
     })
   );
@@ -252,6 +262,15 @@ function PreviewTile({ href, src, fallbackSrc, label, layout, index }: ITileProp
   );
 }
 
+const plural = (n: number, word: string) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
+
+// "412 photos · 4 clips", or nothing for a year whose listing failed.
+const yearCounts = (preview?: IYearPreview) =>
+  [
+    preview?.photos ? plural(preview.photos, 'photo') : '',
+    preview?.clips ? plural(preview.clips, 'clip') : '',
+  ].filter(Boolean).join(' · ');
+
 const photoSlug = (key: string) => fileName(key).replace(/\.[^.]+$/, '');
 
 function Home({ previews }: IHomeProps) {
@@ -291,12 +310,16 @@ function Home({ previews }: IHomeProps) {
           <div style={{ margin: '6px'}}>
             {ALBUMS.map((a) => {
               const preview = previews?.[String(a.year)];
+              const counts = yearCounts(preview);
 
               return (
                 <div key={a.year} style={{letterSpacing: '0.03em', lineHeight: '1.5em'}}>
                   <YearRow>
                     <YearHeader>
-                      <Link href={`/album/${a.year}/`}>{a.year}</Link>
+                      <Link href={`/album/${a.year}/`}>
+                        {a.year}
+                        <YearArrow aria-hidden="true">→</YearArrow>
+                      </Link>
                     </YearHeader>
                     {preview && preview[layout].length > 0 && (
                       <PreviewBox>
@@ -326,6 +349,11 @@ function Home({ previews }: IHomeProps) {
                         <br/><br/>
                       </div>
                     )}
+                    <OpenLink href={`/album/${a.year}/`}>
+                      open {a.year}
+                      {counts && <OpenCounts> · {counts}</OpenCounts>}
+                      <OpenArrow aria-hidden="true">→</OpenArrow>
+                    </OpenLink>
                   </div>
                 </div>
               )
@@ -414,6 +442,83 @@ const YearHeader = styled.h2`
     margin: 0;
     /* Keeps the year at full width while the strip absorbs the leftover space. */
     flex-shrink: 0;
+
+    a:focus-visible {
+      outline: 2px solid ${({ theme }) => theme.accent};
+      outline-offset: 4px;
+      border-radius: 2px;
+    }
+
+    a:focus-visible span {
+      opacity: 1;
+      transform: translateX(5px);
+    }
+
+    /* Only the link itself -- the year and its arrow -- reacts to the pointer. The whole row
+       used to, which lit up blank space that a click does nothing on. Only where there is a
+       real pointer: on a phone a tap would leave the arrow stuck in its hover state. */
+    @media (hover: hover) {
+      a:hover span {
+        opacity: 1;
+        transform: translateX(5px);
+      }
+    }
+`;
+
+/* Says the year goes somewhere. Always visible, since a phone has no hover to reveal it;
+   hovering the year only brightens and nudges it. Lighter than the year and without its
+   shadow, so it reads as a pointer and not as a fifth character. */
+const YearArrow = styled.span`
+    display: inline-block;
+    margin-left: 6px;
+    font-weight: 400;
+    letter-spacing: 0;
+    text-shadow: none;
+    opacity: 0.5;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: opacity 0.2s ease;
+      transform: none !important;
+    }
+`;
+
+/* The way in for someone who has just read the description: the one place the page says in
+   words what a click does. */
+const OpenLink = styled(Link)`
+    display: inline-block;
+    margin-bottom: 14px;
+    /* A phone's tap target, without changing how the line sits. */
+    padding: 6px 0;
+    color: ${({ theme }) => theme.accent};
+    font-weight: 700;
+    font-style: italic;
+
+    &:hover,
+    &:focus-visible {
+      text-decoration: underline;
+      text-underline-offset: 4px;
+    }
+
+    &:hover span:last-child,
+    &:focus-visible span:last-child {
+      transform: translateX(4px);
+    }
+`;
+
+const OpenCounts = styled.span`
+    font-weight: 400;
+`;
+
+const OpenArrow = styled.span`
+    display: inline-block;
+    margin-left: 6px;
+    transition: transform 0.2s ease;
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+      transform: none !important;
+    }
 `;
 
 /* Shared by both preview treatments: sized to its contents and pushed to the right edge, so
