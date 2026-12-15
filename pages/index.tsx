@@ -374,18 +374,11 @@ const YearRow = styled.div`
     gap: 18px;
     margin: 24px 0 10px 0;
 
-    /* The row is one hover target: pointing anywhere on it lifts the previews and slides the
-       year's arrow, so the year and its pictures read as one way in. Only where there is a
-       real pointer -- on a phone a tap would leave the row stuck in its hover state. */
+    /* The row is one hover target: pointing anywhere on it slides the year's arrow, so the
+       year and its pictures read as one way in. It used to brighten every preview too, but
+       that is 72 opacity transitions at once in the grid, and the hover visibly lagged. Only
+       where there is a real pointer -- on a phone a tap would leave the row stuck hovered. */
     @media (hover: hover) {
-      &:hover img {
-        opacity: 0.94;
-      }
-
-      &:hover a:hover img {
-        opacity: 1;
-      }
-
       &:hover h2 span {
         opacity: 1;
         transform: translateX(5px);
