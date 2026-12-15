@@ -492,6 +492,7 @@ const OpenLink = styled(Link)`
     padding: 6px 0;
     color: ${({ theme }) => theme.accent};
     font-weight: 700;
+    font-style: italic;
 
     &:hover,
     &:focus-visible {
