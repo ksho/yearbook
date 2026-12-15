@@ -369,9 +369,10 @@ too, while `get-object-acl` and listings still work. The ACLs on those objects s
 
 **The old layout is still at the bucket root**, about 17,400 objects and 23.7 GB, 2.85 GB of
 it video. It is **no longer a rollback**: reverting commit `3926603` would point the site at
-keys the policy blocks, and every image would 403. So all of it can go, except the one file
-under **Video clips** that has no known local copy. Copying that file out first means
-relaxing the policy for your own user, since the deny covers you too.
+keys the policy blocks, and every image would 403. Nothing in it is missing locally, so all of
+it can go. Reading anything there first means relaxing the policy for your own user, since
+the deny covers you too: add an `ArnNotEquals` condition on `aws:PrincipalArn` for that user,
+copy, then put the saved policy back.
 
 `listAlbum()` also collapses `NAME.jpg` and `NAME.webp` to one entry, preferring WebP. Under a
 clean prefix it never fires; it is there so a stray old file can never bring a duplicate back.
@@ -489,20 +490,20 @@ served:
 and the 2016 MP4s answered `200` through CloudFront, and the `.mov` names were guessable. The
 policy now blocks them; their ACLs were never changed, and do not need to be. Six of the seven
 `.mov` files have a local file of exactly the same size in `new yearbook/2022/video/`, so they
-are copies. **`2022/video/20220206-1234.MOV` (491,041,936 bytes) matches nothing** in
-`~/Pictures`, `~/Movies` or `~/Downloads`. It is probably the untrimmed original of
-`20220206-170902.MOV` (175 MB), but that was not checked: reading it means relaxing the
-policy first.
+are copies. The seventh, `2022/video/20220206-1234.MOV` (491 MB), matched nothing local, so
+in December 2026 it was copied down to `new yearbook/2022/video/originals/`, by exempting the
+admin user from the policy for the copy and then restoring it. It is not a longer take of a
+served clip: it is a separate 37.7 s recording from 17:09:23 on 6 February 2022, starting
+just after the clip `20220206-170902` ends, and it was never on the site. `originals/` keeps it
+out of `derive-clips`; to add it to the album, rename it `20220206-170923.MOV` and move it
+to the top of `video/`.
 
 **What is outstanding**
 
-1. Copy `2022/video/20220206-1234.MOV` down, or decide it is not needed. Allow your own IAM
-   user a `GetObject` exception in the bucket policy, `aws s3 cp` it, then restore the
-   policy.
-2. Then delete the whole old layout at the bucket root (23.7 GB). Nothing can read it, and it
-   is no longer a rollback (see **S3 Integration**). That takes the leftover video above with
-   it, so the separate 2020 GIF clean-up is not needed.
-3. Delete `~/Pictures/PicturesSrc/new yearbook backup 2026-12-15` once the clean-up has
+1. Delete the whole old layout at the bucket root (23.7 GB). Nothing can read it, it is no
+   longer a rollback (see **S3 Integration**), and nothing in it is missing locally. That
+   takes the leftover video above with it, so the separate 2020 GIF clean-up is not needed.
+2. Delete `~/Pictures/PicturesSrc/new yearbook backup 2026-12-15` once the clean-up has
    settled.
 
 ### Styling
