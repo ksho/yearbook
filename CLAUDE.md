@@ -84,15 +84,18 @@ Every part of that is load-bearing:
   the app's AWS key, never through CloudFront. Don't add `manifest.json` back to the sync's
   includes: anything that goes through that command picks up `--acl public-read`.
 
-- **`--acl public-read` is required.** Objects are public through an `AllUsers: READ` ACL, not
-  a bucket policy. Without it the files upload private and CloudFront returns 403.
+- **`--acl public-read` is required.** Objects are public through an `AllUsers: READ` ACL. The
+  bucket policy only denies (see **S3 Integration**) and grants nothing, so without the ACL the
+  files upload private and CloudFront returns 403.
 - **The filter is an allowlist: only `.webp`/`.avif` inside a top-level `{width}px/` folder.**
   Everything else in the year folder stays local -- `originals/` (full-size, and public once
   uploaded), `video/` (raw `.mov` sources next to each clip; clips go up separately, below),
   and any backup folder. It replaced a blocklist (`--include "*.webp"` minus `originals/*` and
   `video/*`) that let a local `2026/bak/` copy of the whole ladder, 1.66 GB, go up public in
   December 2026. AWS matches `*` across `/`, which is why the pattern starts with `[0-9]`:
-  `bak/200px/x.webp` begins with a letter and fails it.
+  `bak/200px/x.webp` begins with a letter and fails it. The old upload habits also put a
+  `.bash_history` and two `.DS_Store` files into 2021's tier folders in December 2021 (deleted
+  in December 2026); the allowlist cannot match those either.
 - **No `--size-only`.** Plain `sync` uploads anything whose local copy is newer than the S3
   object, so a re-edited photo propagates while untouched files are skipped. A re-edit keeps
   its filename, so invalidate afterwards -- see **Asset delivery**.
@@ -120,13 +123,29 @@ sources at the top level of the folder it is given and never looks in subfolders
 the photos, or before; the two scripts never touch each other's files.
 
 Every year's sources sit at the top of `{year}/video/`, so the folder to pass is always
-`{year}/video`. 2022 and 2025 were gathered there in December 2026: 2022's 52 originals from
-`~/Pictures/PicturesSrc/yearbook assets/full res video/2022/` (with the clip exported as
-`20221222-204322` renamed to `20220305-204322`, its QuickTime date, and `20221210-114320`,
-never on the site, left out), and 2025's four trimmed `.mov` files from `video/webp/`. Both
-years' encodes are already done and up to date in those folders, so a dry run shows nothing to
-encode; what is left for them is the upload. 2020's `.mov`/`.mp4` originals were already at
-the top of `video/`, beside the GIFs made from them, which the `.mov` beside it wins over.
+`{year}/video`. Four years have clips -- 2016, 2020, 2022 and 2025 -- and all four were encoded
+and uploaded in December 2026, so a dry run on any of them shows nothing to encode. Where the
+sources came from:
+
+- **2016**: two MP4s from `yearbook assets/2016/3000px/`. They had been uploaded into the old
+  layout's `3000px/` photo folder in November 2022, where the site never listed them, and were
+  found while checking for video hidden in image folders. Nothing else turned up: no other
+  video file sits outside a `video/` folder in the bucket or the local trees, and no photo
+  manifest has an `animated` entry.
+- **2020**: the 15 `.mov`/`.mp4` originals were already at the top of `video/`.
+- **2022**: the 52 originals from `~/Pictures/PicturesSrc/yearbook assets/full res video/2022/`,
+  with the clip exported as `20221222-204322` renamed to `20220305-204322`, its QuickTime date,
+  and `20221210-114320`, never on the site, left out. A 53rd, `20220206-170923`, was added
+  later in December 2026 from a raw file found at the bucket root (see **Video clips**).
+- **2025**: the four trimmed `.mov` files. The untrimmed camera files are in
+  `2025/video/originals/`, which the script never reads.
+
+The `new yearbook` folder was cleaned up in December 2026: the old `gif/`, `webp/` and `test/`
+clip folders, 2020's loose GIFs, an empty `2021/video/` and the `clip-trials/` encodes are gone,
+leaving originals, ladders, manifests and clip sources and encodes. Everything removed is in
+`~/Pictures/PicturesSrc/new yearbook backup 2026-12-15`, an APFS clone of the whole folder as
+it was. Delete it once nothing is missed. It holds a full copy of every ladder, so never point
+a sync at it.
 
 Don't point the script at `yearbook assets/full res video/2022/` again: its leftover
 `20221222-204322.gif` and `_50.webp`, and `20221210-114320`, would each become an extra clip.
@@ -194,11 +213,13 @@ aws s3 cp "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/2026/video/manif
 
 The sync is an allowlist for the same reason as the photo one: the raw `.mov` files are in the
 same folder and must never match, and so must any top-level `400px/` left from a run before
-the `loop/` layout. Every loop length goes up, not just the one served. To check, expect `206` (Safari will not play video from a
-server without range support), then `403`:
+the `loop/` layout. Every loop length goes up, not just the one served. To check, expect `206`
+and a `content-range` line (Safari will not play video from a server without range support),
+then `403`. The first check is a real `GET`, not `curl -I`: on a `HEAD`, CloudFront ignores
+the range once the file is cached and answers `200`, which looks like a failure and is not.
 
 ```bash
-f=$(ls "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/2026/video/loop/12s/400px" | head -1); curl -sI -r 0-1 "https://d2nk87d9flz1jw.cloudfront.net/v2/2026/video/loop/12s/400px/$f" | grep -iE "^HTTP|^content-type"
+f=$(ls "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/2026/video/loop/12s/400px" | head -1); curl -s -r 0-1 -o /dev/null -D - "https://d2nk87d9flz1jw.cloudfront.net/v2/2026/video/loop/12s/400px/$f" | grep -iE "^HTTP|^content-range"
 ```
 
 ```bash
@@ -259,7 +280,7 @@ What a rate limiter would actually protect is the Vercel invoice, if someone ham
 
 ### What the gate does not cover
 
-**Photos on CloudFront are still publicly fetchable.** This is a deliberate call, not an oversight. The bucket refuses anonymous `ListObjectsV2`, filenames are timestamp-plus-random, and the per-year `manifest.json` that lists them all is private, so nobody enumerates them -- but a URL that leaks works for anyone. The gate protects the year descriptions, the album structure, and discovery. If that ever needs to be airtight, the answer is CloudFront signed cookies plus locking S3 to OAC, which also means moving assets to a subdomain of the site so one cookie covers both.
+**Photos on CloudFront are still publicly fetchable.** This is a deliberate call, not an oversight. The bucket refuses anonymous `ListObjectsV2`, filenames are timestamp-plus-random, and the per-year `manifest.json` that lists them all is private, so nobody enumerates them -- but a URL that leaks works for anyone. Only `v2/` is readable at all: the bucket policy denies every read outside it (see **S3 Integration**). The gate protects the year descriptions, the album structure, and discovery. If that ever needs to be airtight, the answer is CloudFront signed cookies plus locking S3 to OAC, which also means moving assets to a subdomain of the site so one cookie covers both.
 
 `public/robots.txt` and the `X-Robots-Tag` header in `next.config.js` keep crawlers out from here on. Neither removes anything already sitting in a search index -- that needs Search Console's removal tool.
 
@@ -340,10 +361,19 @@ back as `20160101-010156-2936.webp` where the old layout holds `20160101-010156.
 into the old paths would have listed every photo in those years twice. Under `v2/` nothing
 was overwritten.
 
-**The old layout is still at the bucket root**, untouched, about 22 GB. It is the rollback:
-reverting commit `3926603` points the site back at it with no invalidation. Once that is no
-longer needed, everything at the root except `v2/` can go -- along with the dead weight listed
-under **Video clips**.
+**Nothing outside `v2/` can be read.** The bucket policy has one statement,
+`NoPublicReadsOutsideV2`: it denies `s3:GetObject` and `s3:GetObjectVersion` to every
+principal on every key outside `arn:aws:s3:::yearbook-assets/v2/*`. Every principal includes
+the admin `default` profile, so `aws s3 cp`, `head-object` and presigned URLs all get 403 there
+too, while `get-object-acl` and listings still work. The ACLs on those objects still say
+`AllUsers: READ`; the explicit deny wins.
+
+**The old layout is still at the bucket root**, about 17,400 objects and 23.7 GB, 2.85 GB of
+it video. It is **no longer a rollback**: reverting commit `3926603` would point the site at
+keys the policy blocks, and every image would 403. Nothing in it is missing locally, so all of
+it can go. Reading anything there first means relaxing the policy for your own user, since
+the deny covers you too: add an `ArnNotEquals` condition on `aws:PrincipalArn` for that user,
+copy, then put the saved policy back.
 
 `listAlbum()` also collapses `NAME.jpg` and `NAME.webp` to one entry, preferring WebP. Under a
 clean prefix it never fires; it is there so a stray old file can never bring a duplicate back.
@@ -361,7 +391,7 @@ The `NEXT_PUBLIC_*` pair is inlined at build time, so on Vercel a change needs a
 
 ### Asset delivery (CloudFront)
 
-Images are **read** through CloudFront, not directly from S3. The bucket remains public, so direct S3 URLs still work as a fallback.
+Images are **read** through CloudFront, not directly from S3. `v2/` is public in the bucket too, so direct S3 URLs still work there as a fallback.
 
 - Distribution: `E2AKQTW7LH879C` -> `d2nk87d9flz1jw.cloudfront.net`
 - Origin: `yearbook-assets.s3.us-east-1.amazonaws.com`
@@ -404,8 +434,10 @@ loop/8s/, loop/20s/, loop/24s/  the same for the other lengths
 manifest.json                   PRIVATE: width, height, fps, audio, full { duration, tiers,
                                 widths }, loops { "12": { start, duration, tiers, widths,
                                 posterTiers, posterWidths }, ... }
-webp/NAME_50.webp               the old clips, ignored once the year has any MP4
 ```
+
+A year with no MP4 at all still falls back to listing `video/webp/`, the old animated-WebP
+clips, but no year has that folder under `v2/` any more.
 
 **Choosing the loop length.** `CLIP_LOOP_SECONDS` (server-side, default 12) picks which loop
 the grid plays; `indexClips()` in `lib/responsive.ts` flattens that one loop into each clip
@@ -430,46 +462,52 @@ longest 71 s), which is why the lightbox has the whole clip. CRF 28 was confirme
 24 fps on real 2025 sources (step 1 of `docs/plans/clips-to-video.md`); 30 visibly broke up
 the busiest clip.
 
-**Where each year stands.** Until a year's MP4s and clip manifest are uploaded it renders
-exactly as before, from `video/webp/`. As of this writing none has been uploaded. 2025 (4
-clips, all 4K HDR, 154 MB with every loop length) and 2022 (52 clips, 1.4 GB with every loop
-length, against 284 MB of WebPs; most of it is loops that are never served) are encoded and
-waiting in their `video/` folders; 2025 goes up first. 2020 (15, from the `.mov`/`.mp4`
-originals beside the GIFs) is not yet encoded. The served 2020 files are
-GIF data in a folder called `webp`, confirmed by magic bytes. 2026 goes straight into the new
-pipeline.
+**Where each year stands.** Every year with clips plays MP4 as of December 2026, and each
+one's `v2/{year}/video/webp/` is deleted. On S3, with every loop length:
 
-| path | contents | size | served |
+| year | clips | files | size |
 |---|---|---|---|
-| `2020/video/webp/` | 15 files, **GIF data despite the folder name** | 122.6 MB | until migrated |
-| `2022/video/webp/` | 52 animated WebP | 284.3 MB | until migrated |
-| `2025/video/webp/` | 4 animated WebP | 31.2 MB | until migrated |
-| `2020/video/*.gif` | the same 15 GIFs, loose | 122.6 MB | no |
-| `2020/video/gif/` | the same 15 GIFs again | 122.6 MB | no |
-| `2022/video/gif/` | 13 GIFs | 116.6 MB | no |
-| `2022/video/*.mov` | 7 raw camera originals | 1,715 MB | no |
-| `2025/video/test/` | 1 file | 5 MB | no |
-| `2016/3000px/*.mp4` | 2 strays in a photo tier folder | 200.7 MB | no |
+| 2016 | 2 | 51 | 44 MB |
+| 2020 | 15 | 432 | 411 MB |
+| 2022 | 53 | 1,590 | 1.49 GB |
+| 2025 | 4 | 120 | 161 MB |
 
-The bottom six rows are at the bucket root and the top three under `v2/`. The `v2/` copies
-were made as-is in October 2026.
+Each is checked the same way: every local encode is on S3 at the same size, a loop and a full
+clip answer a range request with `206`, and the manifest returns `403`. 2026 goes straight
+into the new pipeline.
 
-**The raw sources are publicly fetchable.** `2022/video/20220116-1234.mov` returns
-`HTTP 200, video/quicktime, 539 MB` through CloudFront, as does
-`2016/3000px/20160404-233132.mp4` at 181 MB. That is ~1.9 GB of unserved raw video in a
-public bucket, and unlike the photos these filenames are guessable (`20220116-1234.mov`),
-so the "nobody enumerates timestamp-plus-random names" argument in **What the gate does not
-cover** does not apply to them. At least one carries GPS. They are being made private with
-`put-object-acl` rather than deleted. All 52 served 2022 clips have originals on disk, so
-the 7 are not needed for the migration, but nobody has checked they are all copies.
+**Old video still at the bucket root**, all of it blocked by the bucket policy and none of it
+served:
+
+| path | contents | size |
+|---|---|---|
+| `2020/video/webp/` | 15 files, **GIF data despite the folder name** | 122.6 MB |
+| `2020/video/*.gif` | the same 15 GIFs, loose | 122.6 MB |
+| `2020/video/gif/` | the same 15 GIFs again | 122.6 MB |
+| `2022/video/webp/` | 52 animated WebP | 298.1 MB |
+| `2022/video/gif/` | 13 GIFs | 116.6 MB |
+| `2022/video/*.mov` | 7 raw camera files, named `YYYYMMDD-1234` | 1,798 MB |
+| `2025/video/` | 4 animated WebP, and 1 file in `test/` | 38.0 MB |
+| `2016/3000px/*.mp4` | the 2 clips above, now encoded from local copies | 210.4 MB |
+
+**The raw files are not public any more.** Before the bucket policy, the 2022 `.mov` files
+and the 2016 MP4s answered `200` through CloudFront, and the `.mov` names were guessable. The
+policy now blocks them; their ACLs were never changed, and do not need to be. Six of the seven
+`.mov` files have a local file of exactly the same size in `new yearbook/2022/video/`, so they
+are copies. The seventh, `2022/video/20220206-1234.MOV` (491 MB), matched nothing local, so
+in December 2026 it was copied down, by exempting the admin user from the policy for the copy
+and then restoring it. It was not a longer take of a served clip: it is a separate 37.7 s
+recording from 17:09:23 on 6 February 2022, starting just after the clip `20220206-170902`
+ends, and had never been on the site. It is now 2022's 53rd clip, as
+`2022/video/20220206-170923.MOV`.
 
 **What is outstanding**
 
-1. ~~Copy the 71 served clips into the new key prefix.~~ Done in October 2026.
-2. Migrate each year's clips with `derive-clips` -- 2025, then 2022, then 2020. Once a year plays from MP4, its `v2/{year}/video/webp/` can be
-   deleted; the listing already ignores it.
-3. Make the 9 raw `.mov`/`.mp4` objects private (~1.9 GB), and delete the duplicate 2020 GIF
-   sets (~245 MB). Nothing links to any of it.
+1. Delete the whole old layout at the bucket root (23.7 GB). Nothing can read it, it is no
+   longer a rollback (see **S3 Integration**), and nothing in it is missing locally. That
+   takes the leftover video above with it, so the separate 2020 GIF clean-up is not needed.
+2. Delete `~/Pictures/PicturesSrc/new yearbook backup 2026-12-15` once the clean-up has
+   settled.
 
 ### Styling
 
