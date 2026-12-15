@@ -245,7 +245,7 @@ function PreviewTile({ href, src, fallbackSrc, label, layout, index }: ITileProp
     <Tile
       href={href}
       aria-label={label}
-      $loaded={loaded}
+      data-loading={loaded ? undefined : true}
       style={{ animationDelay: `${(index % 12) * -0.18}s` }}
     >
       <Thumb
@@ -271,6 +271,30 @@ const yearCounts = (preview?: IYearPreview) =>
     preview?.clips ? plural(preview.clips, 'clip') : '',
   ].filter(Boolean).join(' · ');
 
+// A year's contact sheet. Marks itself while it is on or near the screen, which is the only
+// time its unloaded tiles shimmer. The photos are lazy, so every year below the fold stays
+// unloaded until it is scrolled to: hundreds of tiles that used to animate their background
+// the whole time, off screen. That animation cannot run on the compositor, so it kept the
+// main thread about half busy on an idle page and every hover on the page answered late.
+function Preview({ layout, children }: { layout: PreviewLayout, children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [near, setNear] = useState(false);
+
+  useEffect(() => {
+    const box = ref.current;
+    if (!box) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => setNear(entry.isIntersecting),
+      { rootMargin: '200px' }
+    );
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, []);
+
+  const Box = layout === LAYOUTS.GRID ? PreviewGrid : PreviewStrip;
+  return <Box ref={ref} data-near={near || undefined}>{children}</Box>;
+}
+
 const photoSlug = (key: string) => fileName(key).replace(/\.[^.]+$/, '');
 
 function Home({ previews }: IHomeProps) {
@@ -286,7 +310,6 @@ function Home({ previews }: IHomeProps) {
   }
 
   const activeTheme = theme == THEMES.LIGHT.name ? lightTheme : darkTheme
-  const PreviewBox = layout === LAYOUTS.GRID ? PreviewGrid : PreviewStrip
 
   return (
     <ThemeProvider theme={activeTheme}>
@@ -322,7 +345,7 @@ function Home({ previews }: IHomeProps) {
                       </Link>
                     </YearHeader>
                     {preview && preview[layout].length > 0 && (
-                      <PreviewBox>
+                      <Preview layout={layout}>
                         {preview[layout].map((key, index) => (
                           <PreviewTile
                             // Includes the layout so switching remounts the tile: the two
@@ -339,7 +362,7 @@ function Home({ previews }: IHomeProps) {
                             label={`Open ${a.year} at this photo`}
                           />
                         ))}
-                      </PreviewBox>
+                      </Preview>
                     )}
                   </YearRow>
                   <div style={{ paddingLeft: '12px'}}>
@@ -405,30 +428,36 @@ const shimmer = keyframes`
     to { background-position: -100% 0; }
 `;
 
-const Tile = styled(Link)<{ $loaded: boolean }>`
+const Tile = styled(Link)`
     display: block;
     min-width: 0;
     border-radius: 2px;
     overflow: hidden;
 
-    ${({ $loaded }) =>
-      !$loaded &&
-      css`
-        background-image: linear-gradient(
-          100deg,
-          rgba(192, 192, 192, 0.06) 20%,
-          rgba(212, 175, 55, 0.16) 38%,
-          rgba(229, 228, 226, 0.22) 50%,
-          rgba(212, 175, 55, 0.16) 62%,
-          rgba(192, 192, 192, 0.06) 80%
-        );
-        background-size: 300% 100%;
-        animation: ${shimmer} 2.2s linear infinite;
-      `}
+    /* Still waiting on its photo. A data attribute, not a style prop: the rule below has to
+       name this tile from its parent, and styled-components turns a non-leading & into the
+       class every tile shares, loaded or not. */
+    &[data-loading] {
+      background-image: linear-gradient(
+        100deg,
+        rgba(192, 192, 192, 0.06) 20%,
+        rgba(212, 175, 55, 0.16) 38%,
+        rgba(229, 228, 226, 0.22) 50%,
+        rgba(212, 175, 55, 0.16) 62%,
+        rgba(192, 192, 192, 0.06) 80%
+      );
+      background-size: 300% 100%;
+    }
+
+    /* Only while its year is on or near the screen -- see Preview. Elsewhere the gradient
+       sits still, which costs nothing. */
+    [data-near] > &[data-loading] {
+      animation: ${shimmer} 2.2s linear infinite;
+    }
 
     /* Respect a reduced-motion preference -- the placeholder still reads without the sweep. */
     @media (prefers-reduced-motion: reduce) {
-      animation: none;
+      animation: none !important;
     }
 `;
 
