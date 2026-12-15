@@ -374,17 +374,6 @@ const YearRow = styled.div`
     gap: 18px;
     margin: 24px 0 10px 0;
 
-    /* The row is one hover target: pointing anywhere on it slides the year's arrow, so the
-       year and its pictures read as one way in. It used to brighten every preview too, but
-       that is 72 opacity transitions at once in the grid, and the hover visibly lagged. Only
-       where there is a real pointer -- on a phone a tap would leave the row stuck hovered. */
-    @media (hover: hover) {
-      &:hover h2 span {
-        opacity: 1;
-        transform: translateX(5px);
-      }
-    }
-
     @media (max-width: 768px) {
       flex-direction: column;
       align-items: flex-start;
@@ -464,10 +453,20 @@ const YearHeader = styled.h2`
       opacity: 1;
       transform: translateX(5px);
     }
+
+    /* Only the link itself -- the year and its arrow -- reacts to the pointer. The whole row
+       used to, which lit up blank space that a click does nothing on. Only where there is a
+       real pointer: on a phone a tap would leave the arrow stuck in its hover state. */
+    @media (hover: hover) {
+      a:hover span {
+        opacity: 1;
+        transform: translateX(5px);
+      }
+    }
 `;
 
 /* Says the year goes somewhere. Always visible, since a phone has no hover to reveal it;
-   the row's hover only brightens and nudges it. Lighter than the year and without its
+   hovering the year only brightens and nudges it. Lighter than the year and without its
    shadow, so it reads as a pointer and not as a fifth character. */
 const YearArrow = styled.span`
     display: inline-block;
