@@ -135,7 +135,8 @@ sources came from:
 - **2020**: the 15 `.mov`/`.mp4` originals were already at the top of `video/`.
 - **2022**: the 52 originals from `~/Pictures/PicturesSrc/yearbook assets/full res video/2022/`,
   with the clip exported as `20221222-204322` renamed to `20220305-204322`, its QuickTime date,
-  and `20221210-114320`, never on the site, left out.
+  and `20221210-114320`, never on the site, left out. A 53rd, `20220206-170923`, was added
+  later in December 2026 from a raw file found at the bucket root (see **Video clips**).
 - **2025**: the four trimmed `.mov` files. The untrimmed camera files are in
   `2025/video/originals/`, which the script never reads.
 
@@ -465,7 +466,7 @@ one's `v2/{year}/video/webp/` is deleted. On S3, with every loop length:
 |---|---|---|---|
 | 2016 | 2 | 51 | 44 MB |
 | 2020 | 15 | 432 | 411 MB |
-| 2022 | 52 | 1,560 | 1.47 GB |
+| 2022 | 53 | 1,590 | 1.49 GB |
 | 2025 | 4 | 120 | 161 MB |
 
 Each is checked the same way: every local encode is on S3 at the same size, a loop and a full
@@ -491,12 +492,11 @@ and the 2016 MP4s answered `200` through CloudFront, and the `.mov` names were g
 policy now blocks them; their ACLs were never changed, and do not need to be. Six of the seven
 `.mov` files have a local file of exactly the same size in `new yearbook/2022/video/`, so they
 are copies. The seventh, `2022/video/20220206-1234.MOV` (491 MB), matched nothing local, so
-in December 2026 it was copied down to `new yearbook/2022/video/originals/`, by exempting the
-admin user from the policy for the copy and then restoring it. It is not a longer take of a
-served clip: it is a separate 37.7 s recording from 17:09:23 on 6 February 2022, starting
-just after the clip `20220206-170902` ends, and it was never on the site. `originals/` keeps it
-out of `derive-clips`; to add it to the album, rename it `20220206-170923.MOV` and move it
-to the top of `video/`.
+in December 2026 it was copied down, by exempting the admin user from the policy for the copy
+and then restoring it. It was not a longer take of a served clip: it is a separate 37.7 s
+recording from 17:09:23 on 6 February 2022, starting just after the clip `20220206-170902`
+ends, and had never been on the site. It is now 2022's 53rd clip, as
+`2022/video/20220206-170923.MOV`.
 
 **What is outstanding**
 
