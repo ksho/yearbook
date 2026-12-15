@@ -25,9 +25,9 @@ export const isFiltered = (filter: AlbumFilter) =>
 export const filterKey = (filter: AlbumFilter) =>
   JSON.stringify([filter.kind, filter.camera, filter.tag])
 
-// Clips live under {year}/video/webp and stills under {year}/200px -- see listAlbum(). The
-// path is the only reliable signal: clips have no manifest entry, and 2020's are GIF data
-// with a .webp name, so neither the manifest nor the extension can tell them apart.
+// Stills live under {year}/200px and clips under {year}/video/ -- video/full/800px for MP4s,
+// video/webp for a year not yet re-encoded. See listAlbum(). The path covers both layouts
+// without either manifest, which a year may not have.
 export const isClip = (key: string) => key.includes('/video/')
 
 // Whether one item passes each filter on its own. Clips never match a camera or a tag:

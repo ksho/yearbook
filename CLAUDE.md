@@ -343,8 +343,9 @@ picker, and a tag picker. Filtering runs in the browser over the list `getServer
 sent (`lib/filters.ts`), and the grid, timeline rail and lightbox all work from the filtered
 list. Each control only shows when the album has something to choose between.
 
-- **Photo vs. video comes from the path** (`/video/`), because clips have no manifest entry
-  and 2020's are GIF data named `.webp`.
+- **Photo vs. video comes from the path** (`/video/`). It covers both clip layouts
+  `listAlbum()` serves -- MP4s under `video/full/800px/` and, for a year not yet re-encoded,
+  animated WebPs under `video/webp/` -- without needing either manifest.
 - **The camera comes from the manifest's `exif.make`/`exif.model`**, via `cameraLabel()` in
   `lib/responsive.ts`. A photo with no camera model in its manifest entry (or no entry at
   all, like every clip) matches only "all cameras".
