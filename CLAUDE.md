@@ -119,28 +119,17 @@ If the album then renders without its srcsets, the app's key cannot read the pri
 sources at the top level of the folder it is given and never looks in subfolders. Run it after
 the photos, or before; the two scripts never touch each other's files.
 
-Where the sources are differs by year, because the old WebP recipe ran wherever the `.mov`
-files happened to be:
+Every year's sources sit at the top of `{year}/video/`, so the folder to pass is always
+`{year}/video`. 2022 and 2025 were gathered there in December 2026: 2022's 52 originals from
+`~/Pictures/PicturesSrc/yearbook assets/full res video/2022/` (with the clip exported as
+`20221222-204322` renamed to `20220305-204322`, its QuickTime date, and `20221210-114320`,
+never on the site, left out), and 2025's four trimmed `.mov` files from `video/webp/`. Both
+years' encodes are already done and up to date in those folders, so a dry run shows nothing to
+encode; what is left for them is the upload. 2020's `.mov`/`.mp4` originals were already at
+the top of `video/`, beside the GIFs made from them, which the `.mov` beside it wins over.
 
-| year | sources | pass |
-|---|---|---|
-| 2020 | `.mov`/`.mp4` originals at the top of `video/`, beside the GIFs made from them | `2020/video` |
-| 2022 | `.MOV`/`.MP4` originals in `~/Pictures/PicturesSrc/yearbook assets/full res video/2022/`, beside the GIFs and `_50.webp` made from them -- a different tree, so pass `--out` | see below |
-| 2025 | trimmed `.mov` sources inside `video/webp/`, beside their `_50.webp` | `2025/video/webp` |
-| 2026 on | put the trimmed clips at the top of `{year}/video/` | `2026/video` |
-
-Given a `video/webp` folder, the script writes beside it, into `video/`, which is where the
-upload below expects them.
-
-2022's folder needs two fixes first, or the album changes. `20221222-204322.MOV` (and its GIF
-and WebP) is the clip the site serves as `20220305-204322`: the file name is its export date,
-and the QuickTime creation date inside it is March 5. Rename all three to `20220305-204322`.
-`20221210-114320.mov` was never on the site; move it and its WebP into a subfolder, which the
-script never reads. Then:
-
-```bash
-caffeinate -i npm run derive-clips -- "/Users/karlshouler/Pictures/PicturesSrc/yearbook assets/full res video/2022" --year 2022 --out "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/2022/video"
-```
+Don't point the script at `yearbook assets/full res video/2022/` again: its leftover
+`20221222-204322.gif` and `_50.webp`, and `20221210-114320`, would each become an extra clip.
 
 The 2026 commands:
 
@@ -439,10 +428,11 @@ longest 71 s), which is why the lightbox has the whole clip. CRF 28 was confirme
 the busiest clip.
 
 **Where each year stands.** Until a year's MP4s and clip manifest are uploaded it renders
-exactly as before, from `video/webp/`. As of this writing none has been migrated: 2025 (4
-clips, all 4K HDR) goes first, then 2022 (52, from the originals in `yearbook assets/full res
-video/2022/`; encoded locally, they come to 24 MB at 400, 65 MB at 800 and 130 MB at 1200,
-against 284 MB of WebPs), then 2020 (15, from the `.mov`/`.mp4` originals beside the GIFs). The served 2020 files are
+exactly as before, from `video/webp/`. As of this writing none has been uploaded. 2025 (4
+clips, all 4K HDR, 154 MB with every loop length) and 2022 (52 clips, 1.4 GB with every loop
+length, against 284 MB of WebPs; most of it is loops that are never served) are encoded and
+waiting in their `video/` folders; 2025 goes up first. 2020 (15, from the `.mov`/`.mp4`
+originals beside the GIFs) is not yet encoded. The served 2020 files are
 GIF data in a folder called `webp`, confirmed by magic bytes. 2026 goes straight into the new
 pipeline.
 
