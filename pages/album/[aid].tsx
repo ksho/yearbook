@@ -4,6 +4,7 @@ import { GetServerSidePropsContext } from 'next';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import AlbumContent, { photoDomId } from '../../components/AlbumContent';
+import AlbumFilters from '../../components/AlbumFilters';
 import TimelineRail from '../../components/TimelineRail';
 
 import styled, { ThemeProvider } from "styled-components";
@@ -23,6 +24,8 @@ import {
   smallestPoster,
   tierUrl,
 } from '../../lib/responsive';
+import { AlbumFilter, applyFilter, filterFacets, filterKey, isFiltered, NO_FILTER } from '../../lib/filters';
+import { FEATURES } from '../../lib/features';
 import Link from 'next/link';
 import { TopBar, MainContentWrapper, MainContent, Header, LightSwitch } from '../../components/SharedComponents';
 
@@ -101,8 +104,9 @@ const readPhotoHash = () => {
   return match ? decodeURIComponent(match[1]) : null;
 };
 
-const Album = ({ data: images, year, photos, avifMinWidth, clips }: IAlbumProps) => {
+const Album = ({ data: allImages, year, photos, avifMinWidth, clips }: IAlbumProps) => {
   const [theme, setTheme] = useState(THEMES.DARK.name);
+  const [filter, setFilter] = useState<AlbumFilter>(NO_FILTER);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState(0);
   const [autoplay, setAutoplay] = useState(false);
@@ -115,6 +119,25 @@ const Album = ({ data: images, year, photos, avifMinWidth, clips }: IAlbumProps)
   const albumRef = useRef<AlbumContent>(null);
   // Bumped on every jump so an in-flight settle loop knows it has been superseded.
   const jumpToken = useRef(0);
+
+  // Everything below -- grid, timeline rail, lightbox, shared links -- works on `images`,
+  // the filtered list, so indices stay consistent between them. With the flag off, or no
+  // filter set, it is the album's own array.
+  const images = useMemo(
+    () => (FEATURES.albumFilters ? applyFilter(allImages ?? [], photos ?? {}, filter) : allImages),
+    [allImages, photos, filter]
+  );
+  const facets = useMemo(
+    () => filterFacets(allImages ?? [], photos ?? {}, filter),
+    [allImages, photos, filter]
+  );
+
+  const changeFilter = useCallback((next: AlbumFilter) => {
+    // Abandon any jump still re-pinning a tile: its index belongs to the old list.
+    jumpToken.current += 1;
+    setActiveMonth(null);
+    setFilter(next);
+  }, []);
 
   const markers = useMemo(() => monthMarkers(images ?? []), [images]);
   const slugs = useMemo(() => (images ?? []).map(photoSlug), [images]);
@@ -366,7 +389,7 @@ const Album = ({ data: images, year, photos, avifMinWidth, clips }: IAlbumProps)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  if (!images) return <div>loading...</div>
+  if (!allImages || !images) return <div>loading...</div>
 
   const activeTheme = theme == THEMES.LIGHT.name ? lightTheme : darkTheme
 
@@ -376,17 +399,33 @@ const Album = ({ data: images, year, photos, avifMinWidth, clips }: IAlbumProps)
       <TopBar></TopBar>
       <MainContentWrapper id='page-main-grid'>
         <MainContent>
-          <Header>
-            <h1 style={{ margin: '6px'}}><Link href='/'>←</Link> { year }</h1>
+          <AlbumHeader>
+            <TitleRow>
+              <h1 style={{ margin: '6px'}}><Link href='/'>←</Link> { year }</h1>
+              {FEATURES.albumFilters && (
+                <FiltersSlot>
+                  <AlbumFilters filter={filter} facets={facets} onChange={changeFilter} />
+                </FiltersSlot>
+              )}
+            </TitleRow>
             <HeaderActions>
               <PlayButton type="button" onClick={playTheYear} title={`Play all ${images.length} in order`}>
                 ▶ play the year
               </PlayButton>
               <LightSwitch onClick={toggleTheme}>{activeTheme.icon}</LightSwitch>
             </HeaderActions>
-          </Header>
+          </AlbumHeader>
           <TimelineRail markers={markers} activeMonth={activeMonth} onJump={jumpToMonth} />
+          {FEATURES.albumFilters && images.length === 0 && isFiltered(filter) && (
+            <EmptyState>
+              Nothing in {year} matches.{' '}
+              <button type="button" onClick={() => changeFilter(NO_FILTER)}>show everything</button>
+            </EmptyState>
+          )}
           <AlbumContent
+            // AlbumContent copies its items into state and pages through them in batches, so
+            // a new list needs a fresh instance rather than new props.
+            key={filterKey(filter)}
             ref={albumRef}
             items={images}
             year={year}
@@ -463,7 +502,53 @@ const Album = ({ data: images, year, photos, avifMinWidth, clips }: IAlbumProps)
   );
 }
 
+const EmptyState = styled.p`
+  margin: 40px 6px;
+  opacity: 0.7;
+
+  button {
+    background: none;
+    border: none;
+    color: inherit;
+    cursor: pointer;
+    font: inherit;
+    padding: 0;
+    text-decoration: underline;
+  }
+`;
+
+// The filters sit beside the title, taking whatever width the header's actions leave, and
+// wrap under the title when that runs out. On a phone that leftover is too narrow to hold
+// even the photo/video buttons, so below the breakpoint TitleRow steps out of the layout
+// and the filters move to a full-width row under the title and the actions.
+const AlbumHeader = styled(Header)`
+  @media (max-width: 768px) {
+    flex-wrap: wrap;
+  }
+`;
+
+const TitleRow = styled.div`
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
+  min-width: 0;
+
+  @media (max-width: 768px) {
+    display: contents;
+  }
+`;
+
+const FiltersSlot = styled.div`
+  @media (max-width: 768px) {
+    order: 1;
+    flex-basis: 100%;
+  }
+`;
+
 const HeaderActions = styled.div`
+  align-self: flex-start;
   display: flex;
   align-items: center;
   gap: 4px;

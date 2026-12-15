@@ -233,17 +233,20 @@ function parseArgs(argv) {
 const rational = (tag) => (Array.isArray(tag?.value) && tag.value.length === 2 ? tag.value[0] / tag.value[1] : undefined)
 const scalar = (tag) => (Array.isArray(tag?.value) ? tag.value[0] : tag?.value)
 
+function readTags(buffer) {
+  try {
+    return ExifReader.load(buffer, { expanded: true })
+  } catch {
+    return null
+  }
+}
+
 // Pulls the fields worth keeping into a plain object. This goes into manifest.json
 // regardless of --exif, because the manifest is the copy the site can actually use --
 // rendering "iPhone 15 Pro, 24mm, f/1.8, 1/250s" under a photo means reading a JSON file
 // server-side, not parsing EXIF out of a binary in the browser.
-function readMetadata(buffer) {
-  let tags
-  try {
-    tags = ExifReader.load(buffer, { expanded: true })
-  } catch {
-    return null
-  }
+function readMetadata(tags) {
+  if (!tags) return null
 
   const exif = tags.exif ?? {}
   const gps = tags.gps ?? {}
@@ -269,6 +272,27 @@ function readMetadata(buffer) {
   // Drop the keys the file simply didn't carry, so the manifest stays readable.
   for (const [k, v] of Object.entries(info)) if (v === undefined || v === null || v === '') delete info[k]
   return Object.keys(info).length ? info : null
+}
+
+// Lightroom keywords. They are not EXIF: Lightroom writes them to XMP (dc:subject) and
+// IPTC (Keywords), and keepExif() drops both, so the manifest is the only place they
+// survive. That is deliberate -- the tier files are public, and keywords can hold names
+// and addresses. The site shows only the ones on the approved list in lib/tags.ts.
+//
+// XMP parsing needs @xmldom/xmldom, an optional dependency of exifreader. Without it the
+// XMP block is skipped silently and only the IPTC copy is read.
+function readKeywords(tags) {
+  if (!tags) return []
+
+  const words = [
+    ...[].concat(tags.xmp?.subject?.value ?? []).map((v) => v?.description ?? v?.value),
+    ...[].concat(tags.iptc?.Keywords ?? []).map((v) => v?.description),
+  ]
+  const seen = new Set()
+  for (const word of words) {
+    if (typeof word === 'string' && word.trim()) seen.add(word.trim())
+  }
+  return [...seen]
 }
 
 // The --exif camera dict. Rebuilding the tags by hand is the only way to keep the
@@ -458,7 +482,9 @@ async function processPhoto(opts, sourceDir, outDir, entry) {
   const source = await readSource(sourcePath, opts.exif)
 
   const animated = source.pages > 1
-  const info = animated ? null : readMetadata(source.buffer)
+  const tags = animated ? null : readTags(source.buffer)
+  const info = readMetadata(tags)
+  const keywords = readKeywords(tags)
   const exifDict = opts.exif === 'camera' ? cameraExif(info) : null
 
   const formats = animated ? ANIMATED_FORMATS.filter((f) => opts.formats.includes(f)) : opts.formats
@@ -543,7 +569,7 @@ async function processPhoto(opts, sourceDir, outDir, entry) {
     }
   }
 
-  return { name, width: source.width, height: source.height, tiers, widths, animated, exif: info, written, bytes }
+  return { name, width: source.width, height: source.height, tiers, widths, animated, exif: info, keywords, written, bytes }
 }
 
 // Fixed-size worker pool over the file list. Parallelism lives here, at the photo
@@ -653,7 +679,7 @@ if (!opts.dryRun) {
     // files that were never written.
     avifMinWidth: opts.formats.includes('avif') ? AVIF_MIN_WIDTH : null,
     photos: ok
-      .map(({ name, width, height, tiers, widths, animated, exif }) => ({
+      .map(({ name, width, height, tiers, widths, animated, exif, keywords }) => ({
         name,
         width,
         height,
@@ -663,6 +689,7 @@ if (!opts.dryRun) {
         widths,
         ...(animated ? { animated: true } : {}),
         ...(exif ? { exif } : {}),
+        ...(keywords.length ? { keywords } : {}),
       }))
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
   }
