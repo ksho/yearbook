@@ -141,9 +141,9 @@ sources at the top level of the folder it is given and never looks in subfolders
 the photos, or before; the two scripts never touch each other's files.
 
 Every year's sources sit at the top of `{year}/video/`, so the folder to pass is always
-`{year}/video`. Four years have clips -- 2016, 2020, 2022 and 2025 -- and all four were encoded
-and uploaded in December 2026, so a dry run on any of them shows nothing to encode. Where the
-sources came from:
+`{year}/video`. Five years have clips -- 2016, 2020, 2022, 2025 and 2026 -- and all five were
+encoded and uploaded in December 2026, so a dry run on any of them shows nothing to encode
+until a new source is added. Where the sources came from:
 
 - **2016**: two MP4s from `yearbook assets/2016/3000px/`. They had been uploaded into the old
   layout's `3000px/` photo folder in November 2022, where the site never listed them, and were
@@ -157,6 +157,9 @@ sources came from:
   later in December 2026 from a raw file found at the bucket root (see **Video clips**).
 - **2025**: the four trimmed `.mov` files. The untrimmed camera files are in
   `2025/video/originals/`, which the script never reads.
+- **2026**: 54 trimmed iPhone exports, which arrived as `IMG_NNNN.mov` and were renamed as in
+  **Renaming new clips** below; `2026/video/_renames.tsv` has every original name. The year
+  was still being filled in when they went up on 16 December 2026, so expect more.
 
 The `new yearbook` folder was cleaned up in December 2026: the old `gif/`, `webp/` and `test/`
 clip folders, 2020's loose GIFs, an empty `2021/video/` and the `clip-trials/` encodes are gone,
@@ -191,8 +194,16 @@ npm run derive-clips -- "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/20
 ```
 
 ```bash
-caffeinate -i npm run derive-clips -- "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/2026/video"
+caffeinate -i nice -n 15 npm run derive-clips -- "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/2026/video" --concurrency 3
 ```
+
+`--concurrency 3` because one clip at a time leaves most of an M4 Max idle on 4K HDR
+sources: a single clip held ffmpeg near 540% CPU of the ~1,600% available, despite the
+script's help text saying x264 fills every core. Three at a time saturated the machine and
+did about 1.6x the work per minute; 2026's 52 clips (~36 min of 4K) took 41 minutes, some
+of it redoing loops after a stopped run. `nice -n 15` keeps that from freezing everything
+else on the laptop -- without it, three encodes starved other apps. Every ffmpeg the script
+starts inherits the priority.
 
 Writes H.264 MP4s, all CRF 28 at 24 fps:
 
@@ -539,9 +550,10 @@ one's `v2/{year}/video/webp/` is deleted. On S3, with every loop length:
 | 2020 | 15 | 432 | 411 MB |
 | 2022 | 53 | 1,590 | 1.49 GB |
 | 2025 | 4 | 120 | 161 MB |
+| 2026 | 54 | 1,620 | 2.35 GB |
 
 Each is checked the same way: every local encode is on S3 at the same size, a loop and a full
-clip answer a range request with `206`, and the manifest returns `403`. 2026 goes straight
+clip answer a range request with `206`, and the manifest returns `403`. 2026 went straight
 into the new pipeline.
 
 **Old video still at the bucket root**, all of it blocked by the bucket policy and none of it
