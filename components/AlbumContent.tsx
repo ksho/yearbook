@@ -333,6 +333,19 @@ const AUTOPLAY_REFUSED_ATTR = 'data-autoplay-refused';
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+// The CSS width to pick a clip's tier for. The tile's own width is not enough: until its
+// lazy poster has loaded, the poster <img> has no size (width:auto beats the width/height
+// attributes), so a desktop tile sits at its 200px min-width and a full-row 16:9 clip got
+// the 400px file for good. Its height is the fixed 50vh from the start, so height times the
+// clip's aspect is the width it will have once the poster arrives, capped at the row. On a
+// phone the tile is already full width and its height is what is missing, so the measured
+// width wins there.
+function clipTileWidth(tile: HTMLElement, clip: ClipMeta): number {
+  const { width, height } = tile.getBoundingClientRect();
+  const row = tile.parentElement?.clientWidth ?? Infinity;
+  return Math.max(width, Math.min((height * clip.width) / clip.height, row));
+}
+
 interface IClipTileProps {
   index: number,
   year: string,
@@ -356,7 +369,7 @@ function ClipTile({ index, year, clip, eager, onClick }: IClipTileProps) {
     // it does for any tile.
     const load = () => {
       if (prefersReducedMotion() || video.getAttribute('src')) return;
-      const tier = clipTierFor(clip, tile.getBoundingClientRect().width, window.devicePixelRatio);
+      const tier = clipTierFor(clip, clipTileWidth(tile, clip), window.devicePixelRatio);
       // The element is preload="none" so that nothing loads before this; now it should. Set
       // before the src, never after: changing it once WebKit has started loading made it
       // pause the clip and abort the play() that `seen` had just made, at random.
