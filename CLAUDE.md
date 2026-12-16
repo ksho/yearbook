@@ -30,6 +30,22 @@ preview it locally, then upload.
 The exports live in `~/Pictures/PicturesSrc/new yearbook/{year}/originals/`. The examples
 below use `2026`.
 
+**Filenames: capture date first, the camera's own number kept.** Everything the site serves
+is named `YYYYMMDD-HHMMSS-...`: the album sorts, places on the month rail and captions by the
+leading date (`keyDate()` in `lib/photos.ts`), and the rest of the name keeps each file
+traceable to the camera roll. The two pipelines spell the tail differently:
+
+- **Photos** get theirs from the Lightroom export preset: `YYYYMMDD-HHMMSS-NNNN`, where
+  `NNNN` is the camera's file number (`IMG_3640.DNG` -> `20260104-124851-3640.jpg`,
+  `DSCF1382.RAF` -> `20260824-075352-1382.jpg`). Nothing to do by hand. Two harmless oddities
+  in 2026: Lightroom appends `-2` when two exports collide on the same second and number, and
+  a merged panorama loses its number (`20260620-212400-.jpg`, from
+  `20260620-DSCF3032-Pano.dng`). Both still parse.
+- **Clips** come off the phone as `IMG_NNNN.mov` and must be renamed by hand before
+  `derive-clips`, which skips any name without the date (see **Video clips** below).
+  The form is `YYYYMMDD-HHMMSS-IMG_NNNN.mov`, chosen with Karl in December 2026: the capture
+  date, then the original name whole.
+
 **1. Generate the ladder**
 
 ```bash
@@ -50,7 +66,9 @@ the new folder and the manifest goes up separately as always.
 It is resumable -- outputs newer than their original are skipped, so a re-run after one
 re-edit regenerates one photo. Use `--force` to rebuild everything, which is needed after
 changing the encode settings. Plug in first: on battery the laptop's Low Power Mode caps it
-hard, and `caffeinate` stops the machine sleeping mid-run.
+hard, and `caffeinate` stops the machine sleeping mid-run. It already uses the whole
+machine: one photo per performance core by default (12 on the M4 Max), so `--concurrency`
+is rarely worth touching.
 
 **2. Preview before uploading (optional)**
 
@@ -150,6 +168,22 @@ a sync at it.
 Don't point the script at `yearbook assets/full res video/2022/` again: its leftover
 `20221222-204322.gif` and `_50.webp`, and `20221210-114320`, would each become an extra clip.
 
+**Renaming new clips.** Put only the trimmed clips at the top of `{year}/video/`; untrimmed
+camera files go in `{year}/video/originals/`, which nothing reads. Then rename every
+`IMG_*` file at the top level to `YYYYMMDD-HHMMSS-IMG_NNNN.mov`. The date is the QuickTime
+capture date (`com.apple.quicktime.creationdate`) in the local time where it was shot -- not
+the file's own date, which is when it was exported, and not `creation_time`, which on a
+trimmed export is the export time too. Each rename is appended to `_renames.tsv` beside the
+clips, so it can be undone; the upload allowlist never matches it.
+
+```bash
+cd "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/2026/video" && for f in IMG_*; do d=$(ffprobe -v error -show_entries format_tags=com.apple.quicktime.creationdate -of default=nw=1:nk=1 "$f" | cut -c1-19 | tr -d ':-' | tr T -); if [ -z "$d" ]; then echo "no capture date, left alone: $f"; else n="$d-${f%.*}.mov"; mv -n "$f" "$n" && printf '%s\t%s\n' "$f" "$n" | tee -a _renames.tsv; fi; done
+```
+
+A clip with no capture date (not from an iPhone, or exported without metadata) is left
+alone and reported; name it by hand. `mv -n` never overwrites, so two clips from the same
+second would leave the second one unrenamed -- the dry run then skips it with a warning.
+
 The 2026 commands:
 
 ```bash
@@ -193,7 +227,11 @@ first, because:
 
 Resumable like `derive-sizes`, one set at a time (the full clip, and each loop with its
 posters): a set whose files are all newer than the source is skipped, and the manifest is
-merged, so `--only 20260412` re-encodes one clip and keeps the rest. Adding a length to
+merged, so `--only 20260412` re-encodes one clip and keeps the rest. **But only after a run
+that finished.** The manifest is written once, at the end, and a loop with no manifest entry
+counts as moved and is re-encoded however fresh its files are. So a run stopped partway
+keeps its finished full clips but redoes every finished clip's loops, which are more than
+half the work. Let a long run finish rather than stop it to change a flag. Adding a length to
 `--loops` is a plain re-run that encodes just that loop. A run with a narrower `--loops` keeps
 the other lengths in the manifest while their files are still newer than the source, and
 drops them, with a note, once they are not. `--force` rebuilds after changing `--crf` or
