@@ -29,7 +29,7 @@
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { setPriority, tmpdir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 
 const require = createRequire(import.meta.url)
@@ -97,8 +97,12 @@ function parseArgs(argv) {
     year: null,
     force: false,
     dryRun: false,
+    hwaccel: true,
     only: null,
-    concurrency: 1,
+    // Measured on an M4 Max, five 2026 clips (4K HDR, 3 min in all): one at a time 93 s,
+    // two 82 s, three 80 s. One clip already keeps ~11 of the 16 cores busy, so a third
+    // buys almost nothing; the second mostly fills the gaps while one clip makes posters.
+    concurrency: 2,
     crf: DEFAULTS.crf,
     fps: DEFAULTS.fps,
     loops: LOOPS,
@@ -116,6 +120,7 @@ function parseArgs(argv) {
     const arg = argv[i]
     if (arg === '--force') opts.force = true
     else if (arg === '--dry-run') opts.dryRun = true
+    else if (arg === '--no-hwaccel') opts.hwaccel = false
     else if (arg === '--out') opts.out = argv[++i]
     else if (arg === '--year') opts.year = argv[++i]
     else if (arg === '--only') opts.only = argv[++i].split(',').map((s) => s.trim()).filter(Boolean)
@@ -142,7 +147,8 @@ function parseArgs(argv) {
     console.error(`  --loops 8,12         loop lengths in seconds, each from the middle of the clip (default ${LOOPS.join(',')})`)
     console.error(`  --preset P           x264 preset (default ${DEFAULTS.preset})`)
     console.error(`  --tiers 400,800      override the loop's ladder; ${ANCHOR_TIER} is always written`)
-    console.error('  --concurrency N      clips in flight at once (default 1: x264 already uses every core)')
+    console.error('  --concurrency N      clips in flight at once (default 2; 3 gains almost nothing more)')
+    console.error('  --no-hwaccel         decode on the CPU instead of the media engine (for comparing)')
     console.error('  --force              rebuild outputs that already exist')
     console.error('  --dry-run            report what would be written, write nothing')
     process.exit(1)
@@ -252,6 +258,7 @@ async function probeVideo(path, kind) {
   const sourceFps = rate(video.avg_frame_rate) || rate(video.r_frame_rate) || DEFAULTS.fps
 
   return {
+    kind,
     input: kind === 'gif' ? ['-f', 'gif', '-i', path] : ['-i', path],
     stream: `0:${video.index}`,
     width: quarterTurn ? video.height : video.width,
@@ -308,6 +315,7 @@ async function probeWebp(path, workDir) {
 
   const totalSeconds = delays.reduce((sum, ms) => sum + ms, 0) / 1000
   return {
+    kind: 'webp',
     input: ['-f', 'concat', '-safe', '0', '-i', list],
     stream: '0:v:0',
     width,
@@ -354,40 +362,69 @@ const X264 = (opts) => [
   '-movflags', '+faststart',
 ]
 
-// One ffmpeg run writes every tier of a set: the source is decoded once and split, which for
-// a 4K HEVC original is most of the work. Each output goes to a .part file renamed on success,
-// so an interrupted run never leaves a truncated MP4 that looks fresh to the next one.
-//
-// `span` is { start, duration, audio }; a null duration means to the end of the clip.
-async function encodeTiers(source, plan, fps, opts, span) {
-  const top = plan[plan.length - 1]
-  const labels = plan.map((_, i) => `v${i}`)
+// Input options that open the source. A phone's 4K HEVC is decoded on the media engine
+// rather than the CPU, which was most of the work; ffmpeg falls back to software decoding by
+// itself for anything the engine refuses. The frames come back to system memory in the same
+// 10-bit format the software decoder produces, so the filter chain after it is unchanged.
+const hwaccel = (source, opts) => (opts.hwaccel && source.kind === 'video' ? ['-hwaccel', 'videotoolbox'] : [])
 
-  const graph = [
-    `[${source.stream}]${frontChain(source, top.size, fps)},split=${plan.length}${labels
-      .map((l) => `[${l}in]`)
-      .join('')}`,
-    ...plan.map((tier, i) =>
-      tier === top
-        ? `[${labels[i]}in]null[${labels[i]}]`
-        : `[${labels[i]}in]scale=w=${tier.size.width}:h=${tier.size.height}:flags=lanczos[${labels[i]}]`
-    ),
-  ].join(';')
+// One ffmpeg run writes every stale set of a clip -- the full clip and each loop, every tier
+// of each. The source is decoded, resized and tonemapped once, then split: the loops are
+// nested windows around the middle, so the widest one (or the whole clip, when the full set
+// is stale too) holds them all, and each set trims its own span out of it. Before, each set
+// was its own run, which decoded the middle of a 4K original five times over.
+//
+// Each output goes to a .part file renamed on success, so an interrupted run never leaves a
+// truncated MP4 that looks fresh to the next one.
+//
+// `sets` are { plan, start, duration, audio }; a null duration means to the end of the clip.
+async function encodeSets(source, sets, fps, opts) {
+  const whole = sets.some((s) => s.duration === null)
+  const winStart = whole ? 0 : Math.min(...sets.map((s) => s.start))
+  const winEnd = whole ? null : Math.max(...sets.map((s) => s.start + s.duration))
+
+  // The front chain runs once, at the largest size any output needs; every other tier is
+  // scaled down from it, as the smaller tiers of a set always were.
+  const outputs = sets.flatMap((set) => set.plan)
+  const top = outputs.reduce((a, b) => (b.size.width * b.size.height > a.size.width * a.size.height ? b : a))
+  const sameSize = (a, b) => a.width === b.width && a.height === b.height
+
+  const graph = [`[${source.stream}]${frontChain(source, top.size, fps)},split=${sets.length}${sets.map((_, s) => `[s${s}]`).join('')}`]
+  const labels = []
+  for (const [s, set] of sets.entries()) {
+    // Trimmed by frame number, not by time: after fps= the frames sit on an exact grid from
+    // the window's start, and loop starts are already rounded to that grid, so a time-based
+    // trim could only gain or lose a frame to rounding.
+    const offset = Math.round((set.start - winStart) * fps)
+    const covers = set.duration === null || (offset === 0 && winEnd !== null && set.start + set.duration >= winEnd)
+    const trim = covers ? 'null' : `trim=start_frame=${offset}:end_frame=${offset + Math.ceil(set.duration * fps - 1e-6)},setpts=PTS-STARTPTS`
+    graph.push(`[s${s}]${trim},split=${set.plan.length}${set.plan.map((_, t) => `[s${s}t${t}]`).join('')}`)
+    for (const [t, tier] of set.plan.entries()) {
+      const label = `o${s}t${t}`
+      graph.push(
+        sameSize(tier.size, top.size)
+          ? `[s${s}t${t}]null[${label}]`
+          : `[s${s}t${t}]scale=w=${tier.size.width}:h=${tier.size.height}:flags=lanczos[${label}]`
+      )
+      labels.push({ label, tier, audio: set.audio })
+    }
+  }
 
   const args = [
     '-v', 'error', '-y',
-    // As input options: ffmpeg seeks to the keyframe before `start` and decodes forward,
+    // As input options: ffmpeg seeks to the keyframe before the window and decodes forward,
     // discarding up to it, so the cut is frame-accurate; and decoding stops at the end of
-    // the span rather than reading the rest of the source.
-    ...(span.start > 0 ? ['-ss', span.start.toFixed(3)] : []),
-    ...(span.duration ? ['-t', span.duration.toFixed(3)] : []),
+    // the window rather than reading the rest of the source.
+    ...hwaccel(source, opts),
+    ...(winStart > 0 ? ['-ss', winStart.toFixed(3)] : []),
+    ...(winEnd !== null ? ['-t', (winEnd - winStart).toFixed(3)] : []),
     ...source.input,
-    '-filter_complex', graph,
+    '-filter_complex', graph.join(';'),
   ]
 
-  for (const [i, tier] of plan.entries()) {
-    args.push('-map', `[${labels[i]}]`)
-    if (span.audio && source.audio) args.push('-map', source.audio, '-c:a', 'aac', '-b:a', DEFAULTS.audioBitrate, '-ac', '2')
+  for (const { label, tier, audio } of labels) {
+    args.push('-map', `[${label}]`)
+    if (audio && source.audio) args.push('-map', source.audio, '-c:a', 'aac', '-b:a', DEFAULTS.audioBitrate, '-ac', '2')
     else args.push('-an')
     // No metadata, no chapters, no data tracks. iPhone .mov files carry the location as
     // QuickTime metadata, and these files are public.
@@ -395,18 +432,18 @@ async function encodeTiers(source, plan, fps, opts, span) {
     args.push(...X264(opts), '-f', 'mp4', `${tier.path}.part`)
   }
 
-  await Promise.all(plan.map((tier) => mkdir(dirname(tier.path), { recursive: true })))
+  await Promise.all(outputs.map((tier) => mkdir(dirname(tier.path), { recursive: true })))
   await run('ffmpeg', args)
 
   let bytes = 0
-  for (const tier of plan) {
+  for (const tier of outputs) {
     await rename(`${tier.path}.part`, tier.path)
     bytes += (await stat(tier.path)).size
   }
   return bytes
 }
 
-async function encodePosters(source, posters, start) {
+async function encodePosters(source, posters, start, opts) {
   const at = start > 0 ? start : Math.min(POSTER_AT_SECONDS, source.duration / 2 || 0)
   const top = posters[posters.length - 1]
 
@@ -420,6 +457,7 @@ async function encodePosters(source, posters, start) {
 
   const png = await run('ffmpeg', [
     '-v', 'error',
+    ...hwaccel(source, opts),
     '-ss', at.toFixed(3),
     ...source.input,
     '-map', source.stream,
@@ -543,11 +581,10 @@ async function processClip(opts, sourceDir, outDir, entry, previous) {
     const started = Date.now()
     let bytes = 0
     let posterBytes = 0
-    for (const l of stale) {
-      bytes += await encodeTiers(source, l.tiers, fps, opts, { start: l.start, duration: l.duration, audio: false })
-      posterBytes += await encodePosters(source, l.posters, l.start)
-    }
-    if (fullStale) bytes += await encodeTiers(source, full, fps, opts, { start: 0, duration: null, audio: true })
+    const sets = stale.map((l) => ({ plan: l.tiers, start: l.start, duration: l.duration, audio: false }))
+    if (fullStale) sets.push({ plan: full, start: 0, duration: null, audio: true })
+    bytes += await encodeSets(source, sets, fps, opts)
+    for (const l of stale) posterBytes += await encodePosters(source, l.posters, l.start, opts)
 
     const tierBytes = await Promise.all(
       [...stale.flatMap((l) => l.tiers), ...(fullStale ? full : [])].map(async (p) => [p.label, (await stat(p.path)).size])
@@ -657,6 +694,15 @@ if (entries.length === 0) {
 
 sharp.cache(false)
 
+// A year takes most of an hour with every core busy. Run below everything else so the laptop
+// stays usable meanwhile: it costs nothing when the machine is otherwise idle, and every ffmpeg
+// started from here inherits it. Without this, three clips at once starved other apps.
+try {
+  setPriority(10)
+} catch {
+  // not permitted here; run at normal priority
+}
+
 console.log(`${entries.length} clips in ${sourceDir}`)
 console.log(`writing to ${outDir}  (manifest year "${year}")`)
 console.log(`loops   ${opts.loops.join(', ')} s from the middle, silent; tiers ${opts.tiers.join(', ')} under loop/{N}s/, posters ${POSTER_TIERS.join(', ')}`)
@@ -678,6 +724,33 @@ try {
 }
 const previousByName = new Map(previous.map((clip) => [clip.name, clip]))
 
+// Merged, never rewritten: entries for clips not in this run are kept, so a re-run on one
+// re-edited clip (or with --only) does not drop the rest of the year.
+//
+// Written after every clip rather than once at the end. A loop with no manifest entry
+// counts as moved and is re-encoded however fresh its files are, so with an end-of-run
+// write a run stopped partway redid every finished clip's loops. Now it loses at most the
+// clips in flight. The write goes through a temporary file and a rename, so a stop mid-write
+// cannot leave half a manifest, and the writes are chained so two clips finishing together
+// cannot interleave.
+//
+// Its own file rather than a key in the photo manifest because derive-sizes.mjs rewrites
+// that one wholesale, and the two scripts have to be able to re-run independently.
+const merged = new Map(previousByName)
+let manifestWrites = Promise.resolve()
+function saveManifest() {
+  const manifest = {
+    year,
+    clips: [...merged.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
+  }
+  manifestWrites = manifestWrites.then(async () => {
+    await mkdir(outDir, { recursive: true })
+    await writeFile(`${manifestPath}.part`, JSON.stringify(manifest, null, 2) + '\n')
+    await rename(`${manifestPath}.part`, manifestPath)
+  })
+  return manifestWrites
+}
+
 const started = Date.now()
 const failures = []
 let done = 0
@@ -685,6 +758,10 @@ let done = 0
 const results = await pool(entries, opts.concurrency, async (entry) => {
   try {
     const result = await processClip(opts, sourceDir, outDir, entry, previousByName.get(entry.name))
+    if (!opts.dryRun && !result.skipped) {
+      merged.set(result.record.name, result.record)
+      await saveManifest()
+    }
     done++
     const { record } = result
     const shape = `${record.width}x${record.height} ${record.full.duration}s ${record.fps}fps${record.audio ? ' audio' : ''}${result.source.hdr ? ' HDR' : ''}`
@@ -706,22 +783,12 @@ const results = await pool(entries, opts.concurrency, async (entry) => {
 
 const ok = results.filter(Boolean)
 
-// Merged, never rewritten: entries for clips not in this run are kept, so a re-run on one
-// re-edited clip (or with --only) does not drop the rest of the year.
-//
-// Its own file rather than a key in the photo manifest because derive-sizes.mjs rewrites
-// that one wholesale, and the two scripts have to be able to re-run independently.
+// A fresh clip's record is still rebuilt from its probe, and goes in with the rest: that is
+// how a manifest from before a field existed picks it up, as the end-of-run write always did.
 if (!opts.dryRun && ok.length) {
-  const merged = new Map(previous.map((clip) => [clip.name, clip]))
   for (const { record } of ok) merged.set(record.name, record)
-
-  const manifest = {
-    year,
-    clips: [...merged.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
-  }
-  await mkdir(outDir, { recursive: true })
-  await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
-  console.log(`\nmanifest.json  ${manifest.clips.length} clips (${ok.length} from this run)`)
+  await saveManifest()
+  console.log(`\nmanifest.json  ${merged.size} clips (${ok.length} from this run)`)
 }
 
 const written = ok.reduce((n, r) => n + r.written, 0)

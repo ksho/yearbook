@@ -194,16 +194,29 @@ npm run derive-clips -- "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/20
 ```
 
 ```bash
-caffeinate -i nice -n 15 npm run derive-clips -- "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/2026/video" --concurrency 3
+caffeinate -i npm run derive-clips -- "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/2026/video"
 ```
 
-`--concurrency 3` because one clip at a time leaves most of an M4 Max idle on 4K HDR
-sources: a single clip held ffmpeg near 540% CPU of the ~1,600% available, despite the
-script's help text saying x264 fills every core. Three at a time saturated the machine and
-did about 1.6x the work per minute; 2026's 52 clips (~36 min of 4K) took 41 minutes, some
-of it redoing loops after a stopped run. `nice -n 15` keeps that from freezing everything
-else on the laptop -- without it, three encodes starved other apps. Every ffmpeg the script
-starts inherits the priority.
+No flags needed for speed or for keeping the laptop usable. Since December 2026 the script:
+
+- **Decodes each clip once.** The four loops are nested windows around the middle, so one
+  ffmpeg run decodes, resizes and tonemaps the widest stale span (the whole clip, when the
+  full set is stale too) and trims each loop out of it by frame number. Before, every loop
+  and the full clip was its own run, decoding the middle of a 4K original five times.
+- **Decodes on the media engine** (`-hwaccel videotoolbox`), not the CPU. `--no-hwaccel`
+  turns it off for comparisons. HEVC and H.264 decoding are exactly specified, and the
+  hardware and software paths gave byte-identical files, posters included, on five 2026
+  clips: four HDR, one SDR, one portrait.
+- **Runs two clips at a time** by default and **lowers its own priority** (nice 10, which
+  every ffmpeg it starts inherits), so other apps come first and the encode takes what is
+  left.
+
+Measured on five 2026 clips (3 min of 4K HDR): the old script took 205 s and 2,800 CPU-s at
+one clip at a time; the single pass 132 s; with hardware decoding 93 s and 1,000 CPU-s, the
+same 150 files. Two at a time is 82 s, three 80 s. One clip at a time was already keeping
+~13 of 16 cores busy -- an earlier note here that it left most of the machine idle was
+wrong, read off a single `top` sample. The single pass also cut one 24 s loop at 576
+frames where the old run had written 577; every other file came out byte-identical.
 
 Writes H.264 MP4s, all CRF 28 at 24 fps:
 
@@ -238,11 +251,11 @@ first, because:
 
 Resumable like `derive-sizes`, one set at a time (the full clip, and each loop with its
 posters): a set whose files are all newer than the source is skipped, and the manifest is
-merged, so `--only 20260412` re-encodes one clip and keeps the rest. **But only after a run
-that finished.** The manifest is written once, at the end, and a loop with no manifest entry
-counts as moved and is re-encoded however fresh its files are. So a run stopped partway
-keeps its finished full clips but redoes every finished clip's loops, which are more than
-half the work. Let a long run finish rather than stop it to change a flag. Adding a length to
+merged, so `--only 20260412` re-encodes one clip and keeps the rest. The manifest is
+rewritten after every clip, so a run stopped partway loses only the clips in flight. (It
+used to be written once, at the end; since a loop with no manifest entry counts as moved,
+a stopped run then redid every finished clip's loops.) A stopped run can leave `.part` files
+behind; the next run overwrites them, and the upload's allowlist never matches them. Adding a length to
 `--loops` is a plain re-run that encodes just that loop. A run with a narrower `--loops` keeps
 the other lengths in the manifest while their files are still newer than the source, and
 drops them, with a note, once they are not. `--force` rebuilds after changing `--crf` or
