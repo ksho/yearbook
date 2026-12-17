@@ -30,6 +30,22 @@ preview it locally, then upload.
 The exports live in `~/Pictures/PicturesSrc/new yearbook/{year}/originals/`. The examples
 below use `2026`.
 
+**Filenames: capture date first, the camera's own number kept.** Everything the site serves
+is named `YYYYMMDD-HHMMSS-...`: the album sorts, places on the month rail and captions by the
+leading date (`keyDate()` in `lib/photos.ts`), and the rest of the name keeps each file
+traceable to the camera roll. The two pipelines spell the tail differently:
+
+- **Photos** get theirs from the Lightroom export preset: `YYYYMMDD-HHMMSS-NNNN`, where
+  `NNNN` is the camera's file number (`IMG_3640.DNG` -> `20260104-124851-3640.jpg`,
+  `DSCF1382.RAF` -> `20260824-075352-1382.jpg`). Nothing to do by hand. Two harmless oddities
+  in 2026: Lightroom appends `-2` when two exports collide on the same second and number, and
+  a merged panorama loses its number (`20260620-212400-.jpg`, from
+  `20260620-DSCF3032-Pano.dng`). Both still parse.
+- **Clips** come off the phone as `IMG_NNNN.mov` and must be renamed by hand before
+  `derive-clips`, which skips any name without the date (see **Video clips** below).
+  The form is `YYYYMMDD-HHMMSS-IMG_NNNN.mov`, chosen with Karl in December 2026: the capture
+  date, then the original name whole.
+
 **1. Generate the ladder**
 
 ```bash
@@ -50,7 +66,9 @@ the new folder and the manifest goes up separately as always.
 It is resumable -- outputs newer than their original are skipped, so a re-run after one
 re-edit regenerates one photo. Use `--force` to rebuild everything, which is needed after
 changing the encode settings. Plug in first: on battery the laptop's Low Power Mode caps it
-hard, and `caffeinate` stops the machine sleeping mid-run.
+hard, and `caffeinate` stops the machine sleeping mid-run. It already uses the whole
+machine: one photo per performance core by default (12 on the M4 Max), so `--concurrency`
+is rarely worth touching.
 
 **2. Preview before uploading (optional)**
 
@@ -123,9 +141,9 @@ sources at the top level of the folder it is given and never looks in subfolders
 the photos, or before; the two scripts never touch each other's files.
 
 Every year's sources sit at the top of `{year}/video/`, so the folder to pass is always
-`{year}/video`. Four years have clips -- 2016, 2020, 2022 and 2025 -- and all four were encoded
-and uploaded in December 2026, so a dry run on any of them shows nothing to encode. Where the
-sources came from:
+`{year}/video`. Five years have clips -- 2016, 2020, 2022, 2025 and 2026 -- and all five were
+encoded and uploaded in December 2026, so a dry run on any of them shows nothing to encode
+until a new source is added. Where the sources came from:
 
 - **2016**: two MP4s from `yearbook assets/2016/3000px/`. They had been uploaded into the old
   layout's `3000px/` photo folder in November 2022, where the site never listed them, and were
@@ -139,6 +157,9 @@ sources came from:
   later in December 2026 from a raw file found at the bucket root (see **Video clips**).
 - **2025**: the four trimmed `.mov` files. The untrimmed camera files are in
   `2025/video/originals/`, which the script never reads.
+- **2026**: 55 trimmed iPhone exports, which arrived as `IMG_NNNN.mov` and were renamed as in
+  **Renaming new clips** below; `2026/video/_renames.tsv` has every original name. The year
+  was still being filled in when they went up on 16 December 2026, so expect more.
 
 The `new yearbook` folder was cleaned up in December 2026: the old `gif/`, `webp/` and `test/`
 clip folders, 2020's loose GIFs, an empty `2021/video/` and the `clip-trials/` encodes are gone,
@@ -150,6 +171,22 @@ a sync at it.
 Don't point the script at `yearbook assets/full res video/2022/` again: its leftover
 `20221222-204322.gif` and `_50.webp`, and `20221210-114320`, would each become an extra clip.
 
+**Renaming new clips.** Put only the trimmed clips at the top of `{year}/video/`; untrimmed
+camera files go in `{year}/video/originals/`, which nothing reads. Then rename every
+`IMG_*` file at the top level to `YYYYMMDD-HHMMSS-IMG_NNNN.mov`. The date is the QuickTime
+capture date (`com.apple.quicktime.creationdate`) in the local time where it was shot -- not
+the file's own date, which is when it was exported, and not `creation_time`, which on a
+trimmed export is the export time too. Each rename is appended to `_renames.tsv` beside the
+clips, so it can be undone; the upload allowlist never matches it.
+
+```bash
+cd "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/2026/video" && for f in IMG_*; do d=$(ffprobe -v error -show_entries format_tags=com.apple.quicktime.creationdate -of default=nw=1:nk=1 "$f" | cut -c1-19 | tr -d ':-' | tr T -); if [ -z "$d" ]; then echo "no capture date, left alone: $f"; else n="$d-${f%.*}.mov"; mv -n "$f" "$n" && printf '%s\t%s\n' "$f" "$n" | tee -a _renames.tsv; fi; done
+```
+
+A clip with no capture date (not from an iPhone, or exported without metadata) is left
+alone and reported; name it by hand. `mv -n` never overwrites, so two clips from the same
+second would leave the second one unrenamed -- the dry run then skips it with a warning.
+
 The 2026 commands:
 
 ```bash
@@ -159,6 +196,27 @@ npm run derive-clips -- "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/20
 ```bash
 caffeinate -i npm run derive-clips -- "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/2026/video"
 ```
+
+No flags needed for speed or for keeping the laptop usable. Since December 2026 the script:
+
+- **Decodes each clip once.** The four loops are nested windows around the middle, so one
+  ffmpeg run decodes, resizes and tonemaps the widest stale span (the whole clip, when the
+  full set is stale too) and trims each loop out of it by frame number. Before, every loop
+  and the full clip was its own run, decoding the middle of a 4K original five times.
+- **Decodes on the media engine** (`-hwaccel videotoolbox`), not the CPU. `--no-hwaccel`
+  turns it off for comparisons. HEVC and H.264 decoding are exactly specified, and the
+  hardware and software paths gave byte-identical files, posters included, on five 2026
+  clips: four HDR, one SDR, one portrait.
+- **Runs two clips at a time** by default and **lowers its own priority** (nice 10, which
+  every ffmpeg it starts inherits), so other apps come first and the encode takes what is
+  left.
+
+Measured on five 2026 clips (3 min of 4K HDR): the old script took 205 s and 2,800 CPU-s at
+one clip at a time; the single pass 132 s; with hardware decoding 93 s and 1,000 CPU-s, the
+same 150 files. Two at a time is 82 s, three 80 s. One clip at a time was already keeping
+~13 of 16 cores busy -- an earlier note here that it left most of the machine idle was
+wrong, read off a single `top` sample. The single pass also cut one 24 s loop at 576
+frames where the old run had written 577; every other file came out byte-identical.
 
 Writes H.264 MP4s, all CRF 28 at 24 fps:
 
@@ -193,7 +251,11 @@ first, because:
 
 Resumable like `derive-sizes`, one set at a time (the full clip, and each loop with its
 posters): a set whose files are all newer than the source is skipped, and the manifest is
-merged, so `--only 20260412` re-encodes one clip and keeps the rest. Adding a length to
+merged, so `--only 20260412` re-encodes one clip and keeps the rest. The manifest is
+rewritten after every clip, so a run stopped partway loses only the clips in flight. (It
+used to be written once, at the end; since a loop with no manifest entry counts as moved,
+a stopped run then redid every finished clip's loops.) A stopped run can leave `.part` files
+behind; the next run overwrites them, and the upload's allowlist never matches them. Adding a length to
 `--loops` is a plain re-run that encodes just that loop. A run with a narrower `--loops` keeps
 the other lengths in the manifest while their files are still newer than the source, and
 drops them, with a note, once they are not. `--force` rebuilds after changing `--crf` or
@@ -501,9 +563,10 @@ one's `v2/{year}/video/webp/` is deleted. On S3, with every loop length:
 | 2020 | 15 | 432 | 411 MB |
 | 2022 | 53 | 1,590 | 1.49 GB |
 | 2025 | 4 | 120 | 161 MB |
+| 2026 | 55 | 1,641 | 2.36 GB |
 
 Each is checked the same way: every local encode is on S3 at the same size, a loop and a full
-clip answer a range request with `206`, and the manifest returns `403`. 2026 goes straight
+clip answer a range request with `206`, and the manifest returns `403`. 2026 went straight
 into the new pipeline.
 
 **Old video still at the bucket root**, all of it blocked by the bucket policy and none of it
