@@ -38,3 +38,5 @@ yarn-error.log*
 
 # typescript
 *.tsbuildinfo
+# Rewritten by every `next dev` and `next build`, each pointing it at its own types folder
+next-env.d.ts
