@@ -157,7 +157,7 @@ until a new source is added. Where the sources came from:
   later in December 2026 from a raw file found at the bucket root (see **Video clips**).
 - **2025**: the four trimmed `.mov` files. The untrimmed camera files are in
   `2025/video/originals/`, which the script never reads.
-- **2026**: 54 trimmed iPhone exports, which arrived as `IMG_NNNN.mov` and were renamed as in
+- **2026**: 55 trimmed iPhone exports, which arrived as `IMG_NNNN.mov` and were renamed as in
   **Renaming new clips** below; `2026/video/_renames.tsv` has every original name. The year
   was still being filled in when they went up on 16 December 2026, so expect more.
 
@@ -563,7 +563,7 @@ one's `v2/{year}/video/webp/` is deleted. On S3, with every loop length:
 | 2020 | 15 | 432 | 411 MB |
 | 2022 | 53 | 1,590 | 1.49 GB |
 | 2025 | 4 | 120 | 161 MB |
-| 2026 | 54 | 1,620 | 2.35 GB |
+| 2026 | 55 | 1,641 | 2.36 GB |
 
 Each is checked the same way: every local encode is on S3 at the same size, a loop and a full
 clip answer a range request with `206`, and the manifest returns `403`. 2026 went straight
