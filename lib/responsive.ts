@@ -37,6 +37,8 @@ export interface ManifestPhoto extends Omit<PhotoMeta, 'camera' | 'tags'> {
   exif?: ManifestExif
   // Every Lightroom keyword, approved or not. Server-side only.
   keywords?: string[]
+  // The original's SHA-256, which derive-sizes --changed compares. Never sent to the page.
+  sha256?: string
 }
 
 export interface AlbumManifest {
@@ -211,6 +213,8 @@ export interface ClipRecord {
   full: ClipLadder & { duration: number }
   // Every loop length encoded, keyed by seconds ("8", "12", ...).
   loops: Record<string, ClipLoop>
+  // The source's SHA-256, which derive-clips --changed compares. Never sent to the page.
+  sha256?: string
 }
 
 export interface ClipManifest {
@@ -243,12 +247,14 @@ export function indexClips(manifest: ClipManifest | null, loopSeconds: number): 
   if (!manifest) return {}
 
   const index: ClipIndex = {}
-  for (const { loops, ...clip } of manifest.clips) {
+  // Fields picked by name, as indexPhotos() does, so a field the script adds to the private
+  // manifest (the source's hash, say) never reaches the browser by default.
+  for (const { name, width, height, fps, audio, full, loops } of manifest.clips) {
     const lengths = Object.keys(loops ?? {})
       .map(Number)
       .sort((x, y) => Math.abs(x - loopSeconds) - Math.abs(y - loopSeconds) || x - y)
     if (!lengths.length) continue
-    index[clip.name] = { ...clip, ...loops[String(lengths[0])], loop: lengths[0] }
+    index[name] = { name, width, height, fps, audio, full, ...loops[String(lengths[0])], loop: lengths[0] }
   }
   return index
 }

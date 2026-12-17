@@ -17,10 +17,15 @@
 // Safe to re-run. Outputs that already exist and are newer than their original are
 // skipped, so an interrupted run resumes where it stopped and adding one new photo
 // costs one photo's worth of work.
+//
+// --changed goes by content instead of dates: an original whose bytes match the SHA-256
+// the manifest recorded is skipped without being decoded, however new its file is, and the
+// outputs of an original that is gone are deleted. See CHANGED below.
 
+import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { execFileSync } from 'node:child_process'
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, extname, join, resolve } from 'node:path'
 import { availableParallelism } from 'node:os'
 
@@ -176,6 +181,7 @@ function parseArgs(argv) {
     out: null,
     year: null,
     force: false,
+    changed: false,
     dryRun: false,
     concurrency: DEFAULT_CONCURRENCY,
     formats: FORMATS,
@@ -187,6 +193,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '--force') opts.force = true
+    else if (arg === '--changed') opts.changed = true
     else if (arg === '--posters') opts.posters = true
     else if (arg === '--dry-run') opts.dryRun = true
     else if (arg === '--out') opts.out = argv[++i]
@@ -214,10 +221,14 @@ function parseArgs(argv) {
     console.error('  --formats webp         override output formats (webp,avif)')
     console.error('  --concurrency N        photos in flight at once (default: one per performance core)')
     console.error('  --posters              also emit a still first frame for animated sources')
+    console.error('  --changed              go by content, not dates: skip originals whose bytes are')
+    console.error('                           unchanged, and delete the outputs of originals that are gone')
     console.error('  --force                rebuild outputs that already exist')
-    console.error('  --dry-run              report what would be written, write nothing')
+    console.error('  --dry-run              report what would be written or deleted, change nothing')
     process.exit(1)
   }
+
+  if (opts.force && opts.changed) throw new Error('--force and --changed do not mix: --force rebuilds everything')
 
   if (opts.formats.some((f) => !ENCODE[f])) throw new Error(`formats must be one of: ${Object.keys(ENCODE).join(', ')}`)
   if (opts.widths.some((w) => !Number.isInteger(w) || w < 1)) throw new Error('widths must be positive integers')
@@ -444,10 +455,9 @@ async function deriveOne({ buffer, width, format, outPath, animated, exifMode, e
   return pipeline[format](ENCODE[format]).toFile(outPath)
 }
 
-async function readSource(path, exifMode) {
-  // Read once and hand the same buffer to every tier. Seven tiers x two formats is
-  // fourteen decodes of this photo either way, but only one trip to disk.
-  const raw = await readFile(path)
+// Read once (in processPhoto) and hand the same buffer to every tier. Seven tiers x two
+// formats is fourteen decodes of this photo either way, but only one trip to disk.
+async function readSource(raw, exifMode) {
   const meta = await sharp(raw, { limitInputPixels: LIMIT_INPUT_PIXELS }).metadata()
 
   // Patch the thumbnail out once, here, rather than in each of the thirteen derivations.
@@ -475,22 +485,105 @@ async function isFresh(outPath, sourceMtimeMs) {
   }
 }
 
-async function processPhoto(opts, sourceDir, outDir, entry) {
+async function exists(path) {
+  try {
+    await stat(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const sha256 = (buffer) => createHash('sha256').update(buffer).digest('hex')
+
+// The tiers a photo of this size gets, each with the formats written at it. Shared by the
+// encode and by --changed's check that an unchanged photo's files are all still there.
+function planTiers(opts, width, height, animated) {
+  const formats = animated ? ANIMATED_FORMATS.filter((f) => opts.formats.includes(f)) : opts.formats
+  // Tiers are longest-edge, so what caps the ladder is the source's longest edge.
+  const longestEdge = Math.max(width, height)
+  const maxTier = animated ? Math.min(longestEdge, ANIMATED_MAX_WIDTH) : longestEdge
+
+  const plan = []
+  for (const tier of opts.widths) {
+    // Skip rather than clamp. withoutEnlargement would happily emit a 1200px file into
+    // the 2000px folder, leaving two tiers that are byte-for-byte identical and a srcset
+    // offering the browser a choice that isn't one.
+    if (tier > maxTier) continue
+
+    // AVIF is skipped below AVIF_MIN_WIDTH, so with --formats avif on its own the small
+    // tiers produce nothing at all. Work out what this width actually yields before
+    // recording it, or the manifest advertises a tier with no file behind it.
+    const tierFormats = formats.filter((f) => !(f === 'avif' && tier < AVIF_MIN_WIDTH))
+    if (tierFormats.length) plan.push({ width: tier, formats: tierFormats })
+  }
+  return plan
+}
+
+const outputPaths = (opts, outDir, name, plan, animated) =>
+  plan.flatMap(({ width, formats }) => [
+    ...formats.map((format) => join(outDir, `${width}px`, `${name}.${format}`)),
+    ...(animated && opts.posters ? [join(outDir, 'poster', `${width}px`, `${name}.webp`)] : []),
+  ])
+
+// CHANGED. With --changed, whether a photo needs work is decided by its bytes, not its
+// file dates. Lightroom rewrites every file on a re-export, changed or not, so going by
+// dates re-encoded a whole year for one edited photo; and a copy or a restore from backup
+// can leave a file older than outputs it no longer matches.
+//
+//   bytes match the manifest's sha256, every file there   skipped, not even decoded
+//   bytes match, some files missing                       only the missing files
+//   bytes differ                                          every file rebuilt
+//   no sha256 recorded yet (manifest from before this)    by date, as without the flag
+//
+// Every run records the hash, with or without the flag, so the first --changed run after
+// this change falls back to dates and every later one has hashes to go by.
+async function processPhoto(opts, sourceDir, outDir, entry, previous) {
   const sourcePath = join(sourceDir, entry)
   const name = basename(entry, extname(entry))
   const sourceStat = await stat(sourcePath)
-  const source = await readSource(sourcePath, opts.exif)
+  const raw = await readFile(sourcePath)
+  const hash = sha256(raw)
+
+  const sameBytes = opts.changed && previous?.sha256 === hash
+  if (sameBytes) {
+    const plan = planTiers(opts, previous.width, previous.height, Boolean(previous.animated))
+    const planned = plan.map((t) => t.width)
+    const complete =
+      planned.length === previous.tiers?.length &&
+      planned.every((w, i) => w === previous.tiers[i]) &&
+      (await Promise.all(outputPaths(opts, outDir, name, plan, previous.animated).map(exists))).every(Boolean)
+    if (complete) {
+      return {
+        name,
+        width: previous.width,
+        height: previous.height,
+        tiers: previous.tiers,
+        widths: previous.widths,
+        animated: Boolean(previous.animated),
+        exif: previous.exif ?? null,
+        keywords: previous.keywords ?? [],
+        sha256: hash,
+        written: 0,
+        bytes: 0,
+      }
+    }
+  }
+
+  const fresh = (outPath) => {
+    if (opts.force) return false
+    if (sameBytes) return exists(outPath)
+    if (opts.changed && previous?.sha256) return false
+    return isFresh(outPath, sourceStat.mtimeMs)
+  }
+
+  const source = await readSource(raw, opts.exif)
 
   const animated = source.pages > 1
   const tags = animated ? null : readTags(source.buffer)
   const info = readMetadata(tags)
   const keywords = readKeywords(tags)
   const exifDict = opts.exif === 'camera' ? cameraExif(info) : null
-
-  const formats = animated ? ANIMATED_FORMATS.filter((f) => opts.formats.includes(f)) : opts.formats
-  // Tiers are longest-edge, so what caps the ladder is the source's longest edge.
-  const longestEdge = Math.max(source.width, source.height)
-  const maxTier = animated ? Math.min(longestEdge, ANIMATED_MAX_WIDTH) : longestEdge
 
   const tiers = []
   const probeFormats = []
@@ -500,7 +593,7 @@ async function processPhoto(opts, sourceDir, outDir, entry) {
   let bytes = 0
 
   const emit = async (width, format, outPath, firstFrameOnly) => {
-    if (!opts.force && (await isFresh(outPath, sourceStat.mtimeMs))) return
+    if (await fresh(outPath)) return
     if (opts.dryRun) {
       written++
       return
@@ -522,17 +615,7 @@ async function processPhoto(opts, sourceDir, outDir, entry) {
     if (!firstFrameOnly && !measured.has(width)) measured.set(width, result.width)
   }
 
-  for (const width of opts.widths) {
-    // Skip rather than clamp. withoutEnlargement would happily emit a 1200px file into
-    // the 2000px folder, leaving two tiers that are byte-for-byte identical and a srcset
-    // offering the browser a choice that isn't one.
-    if (width > maxTier) continue
-
-    // AVIF is skipped below AVIF_MIN_WIDTH, so with --formats avif on its own the small
-    // tiers produce nothing at all. Work out what this width actually yields before
-    // recording it, or the manifest advertises a tier with no file behind it.
-    const tierFormats = formats.filter((f) => !(f === 'avif' && width < AVIF_MIN_WIDTH))
-    if (tierFormats.length === 0) continue
+  for (const { width, formats: tierFormats } of planTiers(opts, source.width, source.height, animated)) {
     tiers.push(width)
     probeFormats.push(tierFormats[0])
 
@@ -569,7 +652,7 @@ async function processPhoto(opts, sourceDir, outDir, entry) {
     }
   }
 
-  return { name, width: source.width, height: source.height, tiers, widths, animated, exif: info, keywords, written, bytes }
+  return { name, width: source.width, height: source.height, tiers, widths, animated, exif: info, keywords, sha256: hash, written, bytes }
 }
 
 // Fixed-size worker pool over the file list. Parallelism lives here, at the photo
@@ -638,15 +721,73 @@ console.log(`writing to ${outDir}  (manifest year "${year}")`)
 console.log(`widths  ${opts.widths.join(', ')}`)
 console.log(`formats ${opts.formats.join(', ')}`)
 console.log(`exif    ${opts.exif}${opts.exif === 'all' ? '  -- includes GPS, and these files are public' : ''}`)
-console.log(`${opts.dryRun ? 'DRY RUN -- ' : ''}${opts.concurrency} at a time\n`)
+console.log(`${opts.dryRun ? 'DRY RUN -- ' : ''}${opts.concurrency} at a time${opts.changed ? ', by content' : ''}\n`)
 
 const started = Date.now()
+
+// --changed needs the hashes the last run recorded. Without the flag nothing is read: the
+// manifest is rebuilt from the originals either way.
+const manifestPath = join(outDir, 'manifest.json')
+const previousByName = new Map()
+if (opts.changed) {
+  try {
+    for (const photo of JSON.parse(await readFile(manifestPath, 'utf8')).photos ?? []) previousByName.set(photo.name, photo)
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      console.error(`cannot read existing ${manifestPath}: ${error.message}`)
+      process.exit(1)
+    }
+  }
+}
+
+// With --changed, an original that is gone takes its outputs with it: every file in a
+// {width}px/ or poster/{width}px/ folder whose name matches no original. Found by listing the
+// folders rather than from the manifest, so files a manifest never listed go too.
+//
+// Refused, before anything is written, when it would remove more than half the photos and
+// more than ten: that is a missing or half-copied originals/ folder, not deletions. Delete by
+// hand if it really is.
+if (opts.changed) {
+  const keep = new Set(entries.map((entry) => basename(entry, extname(entry))))
+  const tierDirs = async (dir) => {
+    try {
+      return (await readdir(dir, { withFileTypes: true }))
+        .filter((d) => d.isDirectory() && /^\d+px$/.test(d.name))
+        .map((d) => join(dir, d.name))
+    } catch {
+      return []
+    }
+  }
+  const orphans = []
+  for (const dir of [...(await tierDirs(outDir)), ...(await tierDirs(join(outDir, 'poster')))]) {
+    for (const file of await readdir(dir)) {
+      const ext = extname(file)
+      if ((ext === '.webp' || ext === '.avif') && !keep.has(basename(file, ext))) orphans.push(join(dir, file))
+    }
+  }
+
+  const gone = [...new Set(orphans.map((path) => basename(path, extname(path))))].sort()
+  const known = new Set([...keep, ...gone]).size
+  if (gone.length > 10 && gone.length > known / 2) {
+    console.error(`--changed would delete the outputs of ${gone.length} of ${known} photos, whose originals are not in`)
+    console.error(`${sourceDir}. That looks like a missing originals folder, so nothing was changed.`)
+    process.exit(1)
+  }
+
+  for (const name of gone) {
+    const files = orphans.filter((path) => basename(path, extname(path)) === name).length
+    console.log(`  ${opts.dryRun ? 'would delete' : 'delete'}  ${name}  ${files} files -- its original is gone`)
+  }
+  if (!opts.dryRun) await Promise.all(orphans.map((path) => rm(path)))
+  if (gone.length) console.log('')
+}
+
 const failures = []
 let done = 0
 
 const results = await pool(entries, opts.concurrency, async (entry) => {
   try {
-    const result = await processPhoto(opts, sourceDir, outDir, entry)
+    const result = await processPhoto(opts, sourceDir, outDir, entry, previousByName.get(basename(entry, extname(entry))))
     done++
     if (result.written) {
       const kind = result.animated ? ' (animated)' : ''
@@ -679,7 +820,7 @@ if (!opts.dryRun) {
     // files that were never written.
     avifMinWidth: opts.formats.includes('avif') ? AVIF_MIN_WIDTH : null,
     photos: ok
-      .map(({ name, width, height, tiers, widths, animated, exif, keywords }) => ({
+      .map(({ name, width, height, tiers, widths, animated, exif, keywords, sha256 }) => ({
         name,
         width,
         height,
@@ -690,11 +831,13 @@ if (!opts.dryRun) {
         ...(animated ? { animated: true } : {}),
         ...(exif ? { exif } : {}),
         ...(keywords.length ? { keywords } : {}),
+        // The original's content, which is what --changed compares. Every run records it.
+        sha256,
       }))
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
   }
   await mkdir(outDir, { recursive: true })
-  await writeFile(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
+  await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
   console.log(`\nmanifest.json  ${manifest.photos.length} photos`)
 }
 

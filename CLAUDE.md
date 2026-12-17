@@ -70,6 +70,35 @@ hard, and `caffeinate` stops the machine sleeping mid-run. It already uses the w
 machine: one photo per performance core by default (12 on the M4 Max), so `--concurrency`
 is rarely worth touching.
 
+**`--changed` goes by content instead of dates**, and is the better habit for a year being
+re-exported:
+
+```bash
+caffeinate -i npm run derive-sizes -- "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/2026" --changed --dry-run
+```
+
+- **Unchanged bytes are skipped**, however new the file. Every run, with or without the
+  flag, records each original's SHA-256 in the private manifest, and `--changed` compares
+  against it. Lightroom rewrites every file on a re-export, so by date one edited photo
+  rebuilt the year; by content it rebuilds that one photo. A photo whose bytes match and
+  whose files are all there is not even decoded: 2026's 633 originals (8 GB) check in 5 s.
+- **Changed bytes rebuild every file of that photo**, even when its date is older than its
+  outputs, which the date check would have called fresh.
+- **Missing files are written**, and nothing else for that photo.
+- **An original that is gone takes its files with it**: everything in a `{width}px/` or
+  `poster/{width}px/` folder whose name matches no original is deleted, and the manifest
+  drops it. Then carry the deletion to S3 -- see **Deleting from S3** below. Checked in
+  December 2026: a dry run on every local year, 2011 to 2026, deleted nothing.
+- **It refuses to delete more than half a year** (and more than ten photos), before writing
+  anything: that is a missing or half-copied `originals/` folder. Delete by hand if it is not.
+- **A manifest from before December 2026 has no hashes**, so the first `--changed` run goes by
+  date and records them; every later one goes by content.
+
+It never touches an output it skips, so the sync below uploads only what was rebuilt. Once a
+year has been run with `--changed`, keep using it: a plain run afterwards goes by date again,
+and rebuilds every original that was touched since. `--changed` does not notice a change to the
+encode settings or `--exif`; that still needs `--force`, and the two cannot be combined.
+
 **2. Preview before uploading (optional)**
 
 ```bash
@@ -119,7 +148,25 @@ Every part of that is load-bearing:
   its filename, so invalidate afterwards -- see **Asset delivery**.
 - **Never run `sync --delete` against the bucket root.** Every WebP under `v2/` that is not in
   the local folder and matches the filter counts as extra and gets deleted -- which is most of
-  what the site serves.
+  what the site serves. Against one year's folder it is how a deletion reaches S3 -- below.
+
+**Deleting from S3.** The sync above never deletes, so a photo removed locally (by hand, or by
+`--changed`) stays in the album: the site lists S3's `200px/` folder, not the manifest. The
+same sync with `--delete`, scoped to the year, removes from S3 exactly the tier files that are
+no longer local. `--delete` only touches keys the filter matches, so the manifest, posters and
+`video/` are safe. Always look at the dry run first: every line should be a `delete:` for a
+photo you meant to remove.
+
+```bash
+aws s3 sync "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/2026" s3://yearbook-assets/v2/2026/ --profile default --acl public-read --delete --exclude "*" --include "[0-9]*px/*.webp" --include "[0-9]*px/*.avif" --dryrun
+```
+
+Then run it again without `--dryrun`, and upload the manifest as above. In December 2026 the
+dry run showed nothing to delete or upload for 2025 and 2026, photos or clips: S3 and the local
+ladders matched exactly. The album drops the photo at its next listing refresh (five minutes),
+but CloudFront can serve the files to anyone holding their URLs for a day, or 30 days for the
+120 and 200 tiers. If the point of deleting is that nobody sees it, invalidate the year as in
+**Asset delivery**.
 
 A new year needs no invalidation: its paths were never cached. To check the photos went up
 public and the manifest did not -- expect `200`, then `403`:
@@ -262,6 +309,14 @@ drops them, with a note, once they are not. `--force` rebuilds after changing `-
 `--fps`; those and `--out` exist for trying settings side by side. Run with no arguments for
 every flag.
 
+`--changed` works as for photos: each source's SHA-256 is recorded in the clip manifest on every
+run, a source with the same bytes is skipped however new its file, one with new bytes is
+re-encoded whole, and the files and manifest entry of a source that is gone are deleted.
+Hashing 2026's 55 sources (15 GB) takes 12 s. With `--only` nothing is deleted, since most
+sources are left out on purpose. Carry a deletion to S3 with the `--delete` sync below. `indexClips()` in `lib/responsive.ts`
+copies clip fields by name, so the hash, like any field added to the manifest later, never
+reaches the page.
+
 Upload the MP4s and posters public, and the manifest separately and private, exactly as for
 photos:
 
@@ -271,6 +326,13 @@ aws s3 sync "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/2026/video" s3
 
 ```bash
 aws s3 cp "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/2026/video/manifest.json" s3://yearbook-assets/v2/2026/video/manifest.json --profile default
+```
+
+After a clip is deleted locally, the same sync with `--delete`, dry run first; check every line
+is a `delete:` for that clip, run it without `--dryrun`, then upload the manifest:
+
+```bash
+aws s3 sync "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/2026/video" s3://yearbook-assets/v2/2026/video/ --profile default --acl public-read --delete --exclude "*" --include "full/[0-9]*px/*.mp4" --include "loop/[0-9]*s/[0-9]*px/*.mp4" --include "loop/[0-9]*s/poster/[0-9]*px/*.webp" --dryrun
 ```
 
 The sync is an allowlist for the same reason as the photo one: the raw `.mov` files are in the
