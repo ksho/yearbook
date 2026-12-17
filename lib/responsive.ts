@@ -37,8 +37,10 @@ export interface ManifestPhoto extends Omit<PhotoMeta, 'camera' | 'tags'> {
   exif?: ManifestExif
   // Every Lightroom keyword, approved or not. Server-side only.
   keywords?: string[]
-  // The original's SHA-256, which derive-sizes --changed compares. Never sent to the page.
+  // The original's SHA-256, and the same less its keywords and export date, which
+  // derive-sizes --changed compares. Never sent to the page.
   sha256?: string
+  imageHash?: string
 }
 
 export interface AlbumManifest {
