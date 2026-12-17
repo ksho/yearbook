@@ -21,12 +21,16 @@
 // and that one is sharp-driven. Same conventions: tiers bound the longest edge, nothing is
 // upscaled, outputs newer than their source are skipped, --force rebuilds, --dry-run writes
 // nothing. The manifest is merged rather than rewritten, so a one-clip re-run keeps the rest.
+// --changed goes by each source's bytes instead of its date, and deletes the outputs of a
+// source that is gone, as derive-sizes.mjs's does; see CHANGED there.
 //
 // Subfolders of the source are not read, which is what keeps the already-served clips in
 // video/webp/ out of a normal run. Pass that folder itself to encode from it, for a clip
 // whose original is gone; the outputs then go to its parent, video/.
 
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { createRequire } from 'node:module'
 import { mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { setPriority, tmpdir } from 'node:os'
@@ -96,6 +100,7 @@ function parseArgs(argv) {
     out: null,
     year: null,
     force: false,
+    changed: false,
     dryRun: false,
     hwaccel: true,
     only: null,
@@ -119,6 +124,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '--force') opts.force = true
+    else if (arg === '--changed') opts.changed = true
     else if (arg === '--dry-run') opts.dryRun = true
     else if (arg === '--no-hwaccel') opts.hwaccel = false
     else if (arg === '--out') opts.out = argv[++i]
@@ -149,10 +155,14 @@ function parseArgs(argv) {
     console.error(`  --tiers 400,800      override the loop's ladder; ${ANCHOR_TIER} is always written`)
     console.error('  --concurrency N      clips in flight at once (default 2; 3 gains almost nothing more)')
     console.error('  --no-hwaccel         decode on the CPU instead of the media engine (for comparing)')
+    console.error('  --changed            go by content, not dates: skip sources whose bytes are unchanged,')
+    console.error('                         and delete the outputs of sources that are gone')
     console.error('  --force              rebuild outputs that already exist')
-    console.error('  --dry-run            report what would be written, write nothing')
+    console.error('  --dry-run            report what would be written or deleted, change nothing')
     process.exit(1)
   }
+
+  if (opts.force && opts.changed) throw new Error('--force and --changed do not mix: --force rebuilds everything')
 
   if (!opts.tiers.includes(ANCHOR_TIER)) opts.tiers.push(ANCHOR_TIER)
   opts.tiers = [...new Set(opts.tiers)].sort((a, b) => a - b)
@@ -218,6 +228,27 @@ async function isFresh(path, sourceMtimeMs) {
   } catch {
     return false
   }
+}
+
+async function exists(path) {
+  try {
+    await stat(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// Streamed: a 4K original runs to gigabytes. About 2 GB/s here, so a year of clips adds
+// ten seconds or so to a run.
+function hashFile(path) {
+  return new Promise((resolvePromise, reject) => {
+    const hash = createHash('sha256')
+    createReadStream(path)
+      .on('data', (chunk) => hash.update(chunk))
+      .on('error', reject)
+      .on('end', () => resolvePromise(hash.digest('hex')))
+  })
 }
 
 const mb = (bytes) => `${(bytes / 1048576).toFixed(2)} MB`
@@ -485,6 +516,14 @@ async function processClip(opts, sourceDir, outDir, entry, previous) {
   const sourcePath = join(sourceDir, entry.file)
   const sourceStat = await stat(sourcePath)
   const kind = await sniff(sourcePath)
+  // Recorded on every run; compared only with --changed. See CHANGED in derive-sizes.mjs.
+  const hash = await hashFile(sourcePath)
+  const sameBytes = opts.changed && previous?.sha256 === hash
+  const isCurrent = (path) => {
+    if (sameBytes) return exists(path)
+    if (opts.changed && previous?.sha256) return false
+    return isFresh(path, sourceStat.mtimeMs)
+  }
 
   const workDir = kind === 'webp' ? await mkdtemp(join(tmpdir(), 'derive-clips-')) : null
   try {
@@ -508,8 +547,7 @@ async function processClip(opts, sourceDir, outDir, entry, previous) {
         path: join(outDir, ...folder, 'poster', `${tier}px`, `${entry.name}.webp`),
       }))
 
-    const allFresh = async (paths) =>
-      !opts.force && (await Promise.all(paths.map((p) => isFresh(p, sourceStat.mtimeMs)))).every(Boolean)
+    const allFresh = async (paths) => !opts.force && (await Promise.all(paths.map(isCurrent))).every(Boolean)
 
     // The whole clip. It depends only on the source.
     const full = ladder(FULL_TIERS, FULL_ANCHOR, ['full'])
@@ -570,6 +608,7 @@ async function processClip(opts, sourceDir, outDir, entry, previous) {
       loops: Object.fromEntries(
         [...Object.entries(kept), ...loops.map((l) => [String(l.seconds), l.meta])].sort((x, y) => x[0] - y[0])
       ),
+      sha256: hash,
     }
 
     const stale = loops.filter((l) => l.stale)
@@ -749,6 +788,59 @@ function saveManifest() {
     await rename(`${manifestPath}.part`, manifestPath)
   })
   return manifestWrites
+}
+
+// With --changed, a source that is gone takes its outputs and its manifest entry with it,
+// as in derive-sizes.mjs: every file under full/, loop/{N}s/ and its posters whose name
+// matches no source here. Not with --only, where most sources are left out on purpose. The
+// same guard against a missing folder: more than half the clips, and more than ten, refuses.
+if (opts.changed && opts.only) {
+  console.log('  note  --only: nothing is deleted, since most sources are left out of this run\n')
+} else if (opts.changed) {
+  const keep = new Set(entries.map((entry) => entry.name))
+  const subdirs = async (dir, pattern) => {
+    try {
+      return (await readdir(dir, { withFileTypes: true }))
+        .filter((d) => d.isDirectory() && pattern.test(d.name))
+        .map((d) => join(dir, d.name))
+    } catch {
+      return []
+    }
+  }
+  const tierDirs = (dir) => subdirs(dir, /^\d+px$/)
+  const loopDirs = await subdirs(join(outDir, 'loop'), /^\d+s$/)
+  const folders = [
+    ...(await tierDirs(join(outDir, 'full'))).map((dir) => [dir, '.mp4']),
+    ...(await Promise.all(loopDirs.map(tierDirs))).flat().map((dir) => [dir, '.mp4']),
+    ...(await Promise.all(loopDirs.map((dir) => tierDirs(join(dir, 'poster'))))).flat().map((dir) => [dir, '.webp']),
+  ]
+  const orphans = []
+  for (const [dir, ext] of folders) {
+    for (const file of await readdir(dir)) {
+      if (extname(file) === ext && !keep.has(basename(file, ext))) orphans.push(join(dir, file))
+    }
+  }
+
+  const gone = [
+    ...new Set([...orphans.map((path) => basename(path, extname(path))), ...[...merged.keys()].filter((n) => !keep.has(n))]),
+  ].sort()
+  const known = new Set([...keep, ...gone]).size
+  if (gone.length > 10 && gone.length > known / 2) {
+    console.error(`--changed would delete ${gone.length} of ${known} clips, whose sources are not in ${sourceDir}.`)
+    console.error('That looks like a missing or wrong folder, so nothing was changed.')
+    process.exit(1)
+  }
+
+  for (const name of gone) {
+    const files = orphans.filter((path) => basename(path, extname(path)) === name).length
+    console.log(`  ${opts.dryRun ? 'would delete' : 'delete'}  ${name}  ${files} files -- its source is gone`)
+  }
+  if (!opts.dryRun && gone.length) {
+    await Promise.all(orphans.map((path) => rm(path)))
+    for (const name of gone) merged.delete(name)
+    await saveManifest()
+  }
+  if (gone.length) console.log('')
 }
 
 const started = Date.now()

@@ -17,10 +17,15 @@
 // Safe to re-run. Outputs that already exist and are newer than their original are
 // skipped, so an interrupted run resumes where it stopped and adding one new photo
 // costs one photo's worth of work.
+//
+// --changed goes by content instead of dates: an original whose bytes match the SHA-256
+// the manifest recorded is skipped without being decoded, however new its file is, and the
+// outputs of an original that is gone are deleted. See CHANGED below.
 
+import { webcrypto } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { execFileSync } from 'node:child_process'
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, extname, join, resolve } from 'node:path'
 import { availableParallelism } from 'node:os'
 
@@ -176,6 +181,7 @@ function parseArgs(argv) {
     out: null,
     year: null,
     force: false,
+    changed: false,
     dryRun: false,
     concurrency: DEFAULT_CONCURRENCY,
     formats: FORMATS,
@@ -187,6 +193,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '--force') opts.force = true
+    else if (arg === '--changed') opts.changed = true
     else if (arg === '--posters') opts.posters = true
     else if (arg === '--dry-run') opts.dryRun = true
     else if (arg === '--out') opts.out = argv[++i]
@@ -214,10 +221,14 @@ function parseArgs(argv) {
     console.error('  --formats webp         override output formats (webp,avif)')
     console.error('  --concurrency N        photos in flight at once (default: one per performance core)')
     console.error('  --posters              also emit a still first frame for animated sources')
+    console.error('  --changed              go by content, not dates: skip originals whose bytes are')
+    console.error('                           unchanged, and delete the outputs of originals that are gone')
     console.error('  --force                rebuild outputs that already exist')
-    console.error('  --dry-run              report what would be written, write nothing')
+    console.error('  --dry-run              report what would be written or deleted, change nothing')
     process.exit(1)
   }
+
+  if (opts.force && opts.changed) throw new Error('--force and --changed do not mix: --force rebuilds everything')
 
   if (opts.formats.some((f) => !ENCODE[f])) throw new Error(`formats must be one of: ${Object.keys(ENCODE).join(', ')}`)
   if (opts.widths.some((w) => !Number.isInteger(w) || w < 1)) throw new Error('widths must be positive integers')
@@ -444,10 +455,9 @@ async function deriveOne({ buffer, width, format, outPath, animated, exifMode, e
   return pipeline[format](ENCODE[format]).toFile(outPath)
 }
 
-async function readSource(path, exifMode) {
-  // Read once and hand the same buffer to every tier. Seven tiers x two formats is
-  // fourteen decodes of this photo either way, but only one trip to disk.
-  const raw = await readFile(path)
+// Read once (in processPhoto) and hand the same buffer to every tier. Seven tiers x two
+// formats is fourteen decodes of this photo either way, but only one trip to disk.
+async function readSource(raw, exifMode) {
   const meta = await sharp(raw, { limitInputPixels: LIMIT_INPUT_PIXELS }).metadata()
 
   // Patch the thumbnail out once, here, rather than in each of the thirteen derivations.
@@ -475,22 +485,219 @@ async function isFresh(outPath, sourceMtimeMs) {
   }
 }
 
-async function processPhoto(opts, sourceDir, outDir, entry) {
+async function exists(path) {
+  try {
+    await stat(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// Web Crypto rather than createHash(), because its digest runs on libuv's thread pool and
+// createHash() runs on the main thread. With two hashes over every byte of a year's originals,
+// the main-thread version had the twelve workers queueing for it: a --changed run with
+// nothing to do took 14 s on 2026 against 5 s with this.
+const sha256 = async (buffer) => Buffer.from(await webcrypto.subtle.digest('SHA-256', buffer)).toString('hex')
+
+// Byte sizes of the TIFF field types, by type number.
+const TIFF_TYPE_BYTES = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8 }
+
+// Lightroom writes the moment of export into IFD0's ModifyDate, and its OffsetTime and
+// SubSecTime into the Exif IFD, so two exports of the same photo always differ there.
+const EXPORT_DATE_TAGS = new Set([0x0132, 0x9010, 0x9290])
+// The sub-IFDs whose tags travel with keepExif(): Exif, GPS, and Interop (inside Exif).
+const SUB_IFD_POINTERS = new Set([0x8769, 0x8825, 0xa005])
+
+// A JPEG Exif segment reduced to the tags that reach a tier file, as a buffer to hash: every
+// entry of IFD0 and its Exif, GPS and Interop IFDs -- tag, type, count and value bytes -- less
+// the export date. Not the segment itself, for two reasons found on 2026's re-export in
+// December 2026, where 266 of 315 photos had identical pixels and a new keyword and still
+// looked changed:
+//
+//   - IFD1, the embedded preview, came out a byte different on re-export (16740 vs 16739
+//     bytes). dropExifThumbnail() strips it from every tier, so it is left out here too.
+//   - That shifts the offsets of everything stored after it, so values are compared by
+//     content, never by where they sit.
+//
+// Null when the segment does not parse cleanly; the caller then hashes it whole, which only
+// makes the fingerprint stricter.
+function exifTagsForFingerprint(segment) {
+  const tiff = 10 // FF E1, two length bytes, then 'Exif\0\0'
+  if (segment.length < tiff + 8) return null
+  const order = segment.toString('latin1', tiff, tiff + 2)
+  if (order !== 'II' && order !== 'MM') return null
+  const le = order === 'II'
+  const u16 = (o) => (le ? segment.readUInt16LE(o) : segment.readUInt16BE(o))
+  const u32 = (o) => (le ? segment.readUInt32LE(o) : segment.readUInt32BE(o))
+
+  const parts = [Buffer.from(order)]
+  const seen = new Set()
+  const visit = (ifd) => {
+    const at = tiff + ifd
+    if (seen.has(at) || at + 2 > segment.length) return false
+    seen.add(at)
+    for (let n = 0; n < u16(at); n++) {
+      const entry = at + 2 + n * 12
+      if (entry + 12 > segment.length) return false
+      const tag = u16(entry)
+      const header = Buffer.alloc(8)
+      header.writeUInt16BE(tag, 0)
+      header.writeUInt16BE(u16(entry + 2), 2)
+      header.writeUInt32BE(u32(entry + 4), 4)
+      if (SUB_IFD_POINTERS.has(tag)) {
+        parts.push(header)
+        if (!visit(u32(entry + 8))) return false
+        continue
+      }
+      if (EXPORT_DATE_TAGS.has(tag)) continue
+      const size = (TIFF_TYPE_BYTES[u16(entry + 2)] ?? 1) * u32(entry + 4)
+      const value = size <= 4 ? entry + 8 : tiff + u32(entry + 8)
+      if (value + size > segment.length) return false
+      parts.push(header, segment.subarray(value, value + Math.max(size, 0)))
+    }
+    return true
+  }
+  return visit(u32(tiff + 4)) ? Buffer.concat(parts) : null
+}
+
+// The original's fingerprint less the metadata that never reaches a tier file: a SHA-256 of
+// the JPEG without its XMP (APP1 'http://ns.adobe.com/...') and IPTC (APP13) segments, and
+// with its Exif segment reduced to the tags the tiers carry, less the export date (see
+// exifTagsForFingerprint). Lightroom keeps keywords in exactly those two segments, and
+// keepExif() drops both, so two originals with the same fingerprint produce the same tier
+// files -- pixels and EXIF -- except that the tiers' own EXIF ModifyDate stays at the export
+// that built them. That is what lets --changed take a keyword edit without re-encoding.
+//
+// The pixel data, the ICC profile and every other EXIF tag (orientation, camera, GPS) are all
+// in it. Null for anything that is not a JPEG, or a JPEG that does not parse cleanly; those
+// only ever compare by their full hash.
+function imageFingerprint(raw) {
+  if (raw.length < 4 || raw[0] !== 0xff || raw[1] !== 0xd8) return null
+  const parts = [raw.subarray(0, 2)]
+  const hash = { update: (part) => parts.push(part) }
+  let i = 2
+  while (i + 4 <= raw.length) {
+    if (raw[i] !== 0xff) return null
+    const marker = raw[i + 1]
+    // Start of scan: the image data, to the end of the file.
+    if (marker === 0xda) {
+      hash.update(raw.subarray(i))
+      return sha256(Buffer.concat(parts))
+    }
+
+    const len = raw.readUInt16BE(i + 2)
+    if (len < 2 || i + 2 + len > raw.length) return null
+    const segment = raw.subarray(i, i + 2 + len)
+    const head = raw.toString('latin1', i + 4, Math.min(i + 4 + 36, i + 2 + len))
+    const xmp = marker === 0xe1 && head.startsWith('http://ns.adobe.com/')
+    if (marker === 0xe1 && head.startsWith('Exif\0\0')) hash.update(exifTagsForFingerprint(segment) ?? segment)
+    else if (!xmp && marker !== 0xed) hash.update(segment)
+    i += 2 + len
+  }
+  return null
+}
+
+// The tiers a photo of this size gets, each with the formats written at it. Shared by the
+// encode and by --changed's check that an unchanged photo's files are all still there.
+function planTiers(opts, width, height, animated) {
+  const formats = animated ? ANIMATED_FORMATS.filter((f) => opts.formats.includes(f)) : opts.formats
+  // Tiers are longest-edge, so what caps the ladder is the source's longest edge.
+  const longestEdge = Math.max(width, height)
+  const maxTier = animated ? Math.min(longestEdge, ANIMATED_MAX_WIDTH) : longestEdge
+
+  const plan = []
+  for (const tier of opts.widths) {
+    // Skip rather than clamp. withoutEnlargement would happily emit a 1200px file into
+    // the 2000px folder, leaving two tiers that are byte-for-byte identical and a srcset
+    // offering the browser a choice that isn't one.
+    if (tier > maxTier) continue
+
+    // AVIF is skipped below AVIF_MIN_WIDTH, so with --formats avif on its own the small
+    // tiers produce nothing at all. Work out what this width actually yields before
+    // recording it, or the manifest advertises a tier with no file behind it.
+    const tierFormats = formats.filter((f) => !(f === 'avif' && tier < AVIF_MIN_WIDTH))
+    if (tierFormats.length) plan.push({ width: tier, formats: tierFormats })
+  }
+  return plan
+}
+
+const outputPaths = (opts, outDir, name, plan, animated) =>
+  plan.flatMap(({ width, formats }) => [
+    ...formats.map((format) => join(outDir, `${width}px`, `${name}.${format}`)),
+    ...(animated && opts.posters ? [join(outDir, 'poster', `${width}px`, `${name}.webp`)] : []),
+  ])
+
+// CHANGED. With --changed, whether a photo needs work is decided by its bytes, not its
+// file dates. Lightroom rewrites every file on a re-export, changed or not, so going by
+// dates re-encoded a whole year for one edited photo; and a copy or a restore from backup
+// can leave a file older than outputs it no longer matches.
+//
+//   bytes match the manifest's sha256, every file there   skipped, not even decoded
+//   only metadata differs (imageHash matches)             manifest entry re-read, no encode
+//   either of those, some files missing                   only the missing files
+//   image differs                                         every file rebuilt
+//   no sha256 recorded yet (manifest from before this)    by date, as without the flag
+//
+// "Only metadata" is a re-export after adding or removing keywords: see imageFingerprint().
+// The tier files would come out identical, so they are left alone -- not even their dates
+// change, so the upload sync sends nothing -- and the manifest's keywords are re-read.
+//
+// Every run records both hashes, with or without the flag, so the first --changed run after
+// this change falls back to dates and every later one has hashes to go by.
+async function processPhoto(opts, sourceDir, outDir, entry, previous) {
   const sourcePath = join(sourceDir, entry)
   const name = basename(entry, extname(entry))
   const sourceStat = await stat(sourcePath)
-  const source = await readSource(sourcePath, opts.exif)
+  const raw = await readFile(sourcePath)
+  const [hash, imageHash] = await Promise.all([sha256(raw), imageFingerprint(raw)])
+
+  const sameBytes = opts.changed && previous?.sha256 === hash
+  const sameImage = sameBytes || (opts.changed && imageHash !== null && previous?.imageHash === imageHash)
+  if (sameImage) {
+    const plan = planTiers(opts, previous.width, previous.height, Boolean(previous.animated))
+    const planned = plan.map((t) => t.width)
+    const complete =
+      planned.length === previous.tiers?.length &&
+      planned.every((w, i) => w === previous.tiers[i]) &&
+      (await Promise.all(outputPaths(opts, outDir, name, plan, previous.animated).map(exists))).every(Boolean)
+    if (complete) {
+      // Only metadata changed: read it again. The EXIF is in the fingerprint, so `exif` comes
+      // out the same; it is re-read anyway so that every field the manifest takes from the
+      // metadata is current, not just the keywords.
+      const tags = sameBytes || previous.animated ? null : readTags(raw)
+      return {
+        name,
+        width: previous.width,
+        height: previous.height,
+        tiers: previous.tiers,
+        widths: previous.widths,
+        animated: Boolean(previous.animated),
+        exif: tags ? readMetadata(tags) : (previous.exif ?? null),
+        keywords: tags ? readKeywords(tags) : (previous.keywords ?? []),
+        sha256: hash,
+        imageHash,
+        metadataOnly: !sameBytes,
+        written: 0,
+        bytes: 0,
+      }
+    }
+  }
+
+  const fresh = (outPath) => {
+    if (opts.force) return false
+    if (sameImage) return exists(outPath)
+    if (opts.changed && previous?.sha256) return false
+    return isFresh(outPath, sourceStat.mtimeMs)
+  }
+
+  const source = await readSource(raw, opts.exif)
 
   const animated = source.pages > 1
   const tags = animated ? null : readTags(source.buffer)
   const info = readMetadata(tags)
   const keywords = readKeywords(tags)
   const exifDict = opts.exif === 'camera' ? cameraExif(info) : null
-
-  const formats = animated ? ANIMATED_FORMATS.filter((f) => opts.formats.includes(f)) : opts.formats
-  // Tiers are longest-edge, so what caps the ladder is the source's longest edge.
-  const longestEdge = Math.max(source.width, source.height)
-  const maxTier = animated ? Math.min(longestEdge, ANIMATED_MAX_WIDTH) : longestEdge
 
   const tiers = []
   const probeFormats = []
@@ -500,7 +707,7 @@ async function processPhoto(opts, sourceDir, outDir, entry) {
   let bytes = 0
 
   const emit = async (width, format, outPath, firstFrameOnly) => {
-    if (!opts.force && (await isFresh(outPath, sourceStat.mtimeMs))) return
+    if (await fresh(outPath)) return
     if (opts.dryRun) {
       written++
       return
@@ -522,17 +729,7 @@ async function processPhoto(opts, sourceDir, outDir, entry) {
     if (!firstFrameOnly && !measured.has(width)) measured.set(width, result.width)
   }
 
-  for (const width of opts.widths) {
-    // Skip rather than clamp. withoutEnlargement would happily emit a 1200px file into
-    // the 2000px folder, leaving two tiers that are byte-for-byte identical and a srcset
-    // offering the browser a choice that isn't one.
-    if (width > maxTier) continue
-
-    // AVIF is skipped below AVIF_MIN_WIDTH, so with --formats avif on its own the small
-    // tiers produce nothing at all. Work out what this width actually yields before
-    // recording it, or the manifest advertises a tier with no file behind it.
-    const tierFormats = formats.filter((f) => !(f === 'avif' && width < AVIF_MIN_WIDTH))
-    if (tierFormats.length === 0) continue
+  for (const { width, formats: tierFormats } of planTiers(opts, source.width, source.height, animated)) {
     tiers.push(width)
     probeFormats.push(tierFormats[0])
 
@@ -569,7 +766,20 @@ async function processPhoto(opts, sourceDir, outDir, entry) {
     }
   }
 
-  return { name, width: source.width, height: source.height, tiers, widths, animated, exif: info, keywords, written, bytes }
+  return {
+    name,
+    width: source.width,
+    height: source.height,
+    tiers,
+    widths,
+    animated,
+    exif: info,
+    keywords,
+    sha256: hash,
+    imageHash,
+    written,
+    bytes,
+  }
 }
 
 // Fixed-size worker pool over the file list. Parallelism lives here, at the photo
@@ -638,19 +848,79 @@ console.log(`writing to ${outDir}  (manifest year "${year}")`)
 console.log(`widths  ${opts.widths.join(', ')}`)
 console.log(`formats ${opts.formats.join(', ')}`)
 console.log(`exif    ${opts.exif}${opts.exif === 'all' ? '  -- includes GPS, and these files are public' : ''}`)
-console.log(`${opts.dryRun ? 'DRY RUN -- ' : ''}${opts.concurrency} at a time\n`)
+console.log(`${opts.dryRun ? 'DRY RUN -- ' : ''}${opts.concurrency} at a time${opts.changed ? ', by content' : ''}\n`)
 
 const started = Date.now()
+
+// --changed needs the hashes the last run recorded. Without the flag nothing is read: the
+// manifest is rebuilt from the originals either way.
+const manifestPath = join(outDir, 'manifest.json')
+const previousByName = new Map()
+if (opts.changed) {
+  try {
+    for (const photo of JSON.parse(await readFile(manifestPath, 'utf8')).photos ?? []) previousByName.set(photo.name, photo)
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      console.error(`cannot read existing ${manifestPath}: ${error.message}`)
+      process.exit(1)
+    }
+  }
+}
+
+// With --changed, an original that is gone takes its outputs with it: every file in a
+// {width}px/ or poster/{width}px/ folder whose name matches no original. Found by listing the
+// folders rather than from the manifest, so files a manifest never listed go too.
+//
+// Refused, before anything is written, when it would remove more than half the photos and
+// more than ten: that is a missing or half-copied originals/ folder, not deletions. Delete by
+// hand if it really is.
+if (opts.changed) {
+  const keep = new Set(entries.map((entry) => basename(entry, extname(entry))))
+  const tierDirs = async (dir) => {
+    try {
+      return (await readdir(dir, { withFileTypes: true }))
+        .filter((d) => d.isDirectory() && /^\d+px$/.test(d.name))
+        .map((d) => join(dir, d.name))
+    } catch {
+      return []
+    }
+  }
+  const orphans = []
+  for (const dir of [...(await tierDirs(outDir)), ...(await tierDirs(join(outDir, 'poster')))]) {
+    for (const file of await readdir(dir)) {
+      const ext = extname(file)
+      if ((ext === '.webp' || ext === '.avif') && !keep.has(basename(file, ext))) orphans.push(join(dir, file))
+    }
+  }
+
+  const gone = [...new Set(orphans.map((path) => basename(path, extname(path))))].sort()
+  const known = new Set([...keep, ...gone]).size
+  if (gone.length > 10 && gone.length > known / 2) {
+    console.error(`--changed would delete the outputs of ${gone.length} of ${known} photos, whose originals are not in`)
+    console.error(`${sourceDir}. That looks like a missing originals folder, so nothing was changed.`)
+    process.exit(1)
+  }
+
+  for (const name of gone) {
+    const files = orphans.filter((path) => basename(path, extname(path)) === name).length
+    console.log(`  ${opts.dryRun ? 'would delete' : 'delete'}  ${name}  ${files} files -- its original is gone`)
+  }
+  if (!opts.dryRun) await Promise.all(orphans.map((path) => rm(path)))
+  if (gone.length) console.log('')
+}
+
 const failures = []
 let done = 0
 
 const results = await pool(entries, opts.concurrency, async (entry) => {
   try {
-    const result = await processPhoto(opts, sourceDir, outDir, entry)
+    const result = await processPhoto(opts, sourceDir, outDir, entry, previousByName.get(basename(entry, extname(entry))))
     done++
     if (result.written) {
       const kind = result.animated ? ' (animated)' : ''
       console.log(`  ${String(done).padStart(4)}/${entries.length}  ${result.name}${kind}  ${result.written} files`)
+    } else if (result.metadataOnly) {
+      console.log(`  ${String(done).padStart(4)}/${entries.length}  ${result.name}  metadata only, no files`)
     }
     return result
   } catch (error) {
@@ -679,7 +949,7 @@ if (!opts.dryRun) {
     // files that were never written.
     avifMinWidth: opts.formats.includes('avif') ? AVIF_MIN_WIDTH : null,
     photos: ok
-      .map(({ name, width, height, tiers, widths, animated, exif, keywords }) => ({
+      .map(({ name, width, height, tiers, widths, animated, exif, keywords, sha256, imageHash }) => ({
         name,
         width,
         height,
@@ -690,14 +960,23 @@ if (!opts.dryRun) {
         ...(animated ? { animated: true } : {}),
         ...(exif ? { exif } : {}),
         ...(keywords.length ? { keywords } : {}),
+        // The original's content, and the same less its keywords and export date (JPEG only),
+        // which are what --changed compares. Every run records them.
+        sha256,
+        ...(imageHash ? { imageHash } : {}),
       }))
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
   }
   await mkdir(outDir, { recursive: true })
-  await writeFile(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
+  await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
   console.log(`\nmanifest.json  ${manifest.photos.length} photos`)
 }
 
+const metadataOnly = ok.filter((r) => r.metadataOnly).length
+if (metadataOnly) {
+  const next = opts.dryRun ? 'a real run would only rewrite the manifest' : 'upload the manifest; no files to sync'
+  console.log(`${metadataOnly} photos had only their metadata change: ${next}`)
+}
 const elapsed = ((Date.now() - started) / 1000).toFixed(1)
 console.log(`${totalWritten} files  ${(totalBytes / 1048576).toFixed(1)} MB  ${elapsed}s`)
 
