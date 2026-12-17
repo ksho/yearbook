@@ -500,55 +500,76 @@ async function exists(path) {
 // nothing to do took 14 s on 2026 against 5 s with this.
 const sha256 = async (buffer) => Buffer.from(await webcrypto.subtle.digest('SHA-256', buffer)).toString('hex')
 
-// Byte sizes of the TIFF field types an EXIF date can be stored as.
-const TIFF_TYPE_BYTES = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8 }
+// Byte sizes of the TIFF field types, by type number.
+const TIFF_TYPE_BYTES = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8 }
 
-// Blanks the export timestamp in a JPEG's Exif segment, in a copy. Lightroom writes the moment
-// of export into IFD0's ModifyDate (and its OffsetTime and SubSecTime into the Exif IFD), so
-// two exports of the same photo differ there and nowhere else in the segment. Anything that
-// does not parse comes back untouched, which only makes the fingerprint below stricter.
-const IFD0_EXPORT_TAGS = new Set([0x0132]) // ModifyDate
-const EXIF_IFD_POINTER = 0x8769
-const EXIF_EXPORT_TAGS = new Set([0x9010, 0x9290]) // OffsetTime, SubSecTime
-function blankExportDate(segment) {
+// Lightroom writes the moment of export into IFD0's ModifyDate, and its OffsetTime and
+// SubSecTime into the Exif IFD, so two exports of the same photo always differ there.
+const EXPORT_DATE_TAGS = new Set([0x0132, 0x9010, 0x9290])
+// The sub-IFDs whose tags travel with keepExif(): Exif, GPS, and Interop (inside Exif).
+const SUB_IFD_POINTERS = new Set([0x8769, 0x8825, 0xa005])
+
+// A JPEG Exif segment reduced to the tags that reach a tier file, as a buffer to hash: every
+// entry of IFD0 and its Exif, GPS and Interop IFDs -- tag, type, count and value bytes -- less
+// the export date. Not the segment itself, for two reasons found on 2026's re-export in
+// December 2026, where 266 of 315 photos had identical pixels and a new keyword and still
+// looked changed:
+//
+//   - IFD1, the embedded preview, came out a byte different on re-export (16740 vs 16739
+//     bytes). dropExifThumbnail() strips it from every tier, so it is left out here too.
+//   - That shifts the offsets of everything stored after it, so values are compared by
+//     content, never by where they sit.
+//
+// Null when the segment does not parse cleanly; the caller then hashes it whole, which only
+// makes the fingerprint stricter.
+function exifTagsForFingerprint(segment) {
   const tiff = 10 // FF E1, two length bytes, then 'Exif\0\0'
-  if (segment.length < tiff + 8) return segment
+  if (segment.length < tiff + 8) return null
   const order = segment.toString('latin1', tiff, tiff + 2)
-  if (order !== 'II' && order !== 'MM') return segment
+  if (order !== 'II' && order !== 'MM') return null
   const le = order === 'II'
   const u16 = (o) => (le ? segment.readUInt16LE(o) : segment.readUInt16BE(o))
   const u32 = (o) => (le ? segment.readUInt32LE(o) : segment.readUInt32BE(o))
 
-  const out = Buffer.from(segment)
-  const blank = (ifd, tags) => {
+  const parts = [Buffer.from(order)]
+  const seen = new Set()
+  const visit = (ifd) => {
     const at = tiff + ifd
-    if (at + 2 > segment.length) return null
-    let sub = null
+    if (seen.has(at) || at + 2 > segment.length) return false
+    seen.add(at)
     for (let n = 0; n < u16(at); n++) {
       const entry = at + 2 + n * 12
-      if (entry + 12 > segment.length) return sub
+      if (entry + 12 > segment.length) return false
       const tag = u16(entry)
-      if (tag === EXIF_IFD_POINTER) sub = u32(entry + 8)
-      if (!tags.has(tag)) continue
+      const header = Buffer.alloc(8)
+      header.writeUInt16BE(tag, 0)
+      header.writeUInt16BE(u16(entry + 2), 2)
+      header.writeUInt32BE(u32(entry + 4), 4)
+      if (SUB_IFD_POINTERS.has(tag)) {
+        parts.push(header)
+        if (!visit(u32(entry + 8))) return false
+        continue
+      }
+      if (EXPORT_DATE_TAGS.has(tag)) continue
       const size = (TIFF_TYPE_BYTES[u16(entry + 2)] ?? 1) * u32(entry + 4)
       const value = size <= 4 ? entry + 8 : tiff + u32(entry + 8)
-      if (value + size <= segment.length) out.fill(0, value, value + size)
+      if (value + size > segment.length) return false
+      parts.push(header, segment.subarray(value, value + Math.max(size, 0)))
     }
-    return sub
+    return true
   }
-  const exifIfd = blank(u32(tiff + 4), IFD0_EXPORT_TAGS)
-  if (exifIfd) blank(exifIfd, EXIF_EXPORT_TAGS)
-  return out
+  return visit(u32(tiff + 4)) ? Buffer.concat(parts) : null
 }
 
 // The original's fingerprint less the metadata that never reaches a tier file: a SHA-256 of
 // the JPEG without its XMP (APP1 'http://ns.adobe.com/...') and IPTC (APP13) segments, and
-// with the export timestamp blanked. Lightroom keeps keywords in exactly those two segments,
-// and keepExif() drops both, so two originals with the same fingerprint produce the same
-// tier files byte for byte -- except that the tiers' own EXIF ModifyDate stays at the export
+// with its Exif segment reduced to the tags the tiers carry, less the export date (see
+// exifTagsForFingerprint). Lightroom keeps keywords in exactly those two segments, and
+// keepExif() drops both, so two originals with the same fingerprint produce the same tier
+// files -- pixels and EXIF -- except that the tiers' own EXIF ModifyDate stays at the export
 // that built them. That is what lets --changed take a keyword edit without re-encoding.
 //
-// The pixel data, the ICC profile and the rest of the EXIF (orientation, camera, GPS) are all
+// The pixel data, the ICC profile and every other EXIF tag (orientation, camera, GPS) are all
 // in it. Null for anything that is not a JPEG, or a JPEG that does not parse cleanly; those
 // only ever compare by their full hash.
 function imageFingerprint(raw) {
@@ -570,7 +591,7 @@ function imageFingerprint(raw) {
     const segment = raw.subarray(i, i + 2 + len)
     const head = raw.toString('latin1', i + 4, Math.min(i + 4 + 36, i + 2 + len))
     const xmp = marker === 0xe1 && head.startsWith('http://ns.adobe.com/')
-    if (marker === 0xe1 && head.startsWith('Exif\0\0')) hash.update(blankExportDate(segment))
+    if (marker === 0xe1 && head.startsWith('Exif\0\0')) hash.update(exifTagsForFingerprint(segment) ?? segment)
     else if (!xmp && marker !== 0xed) hash.update(segment)
     i += 2 + len
   }

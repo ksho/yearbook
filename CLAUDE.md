@@ -82,18 +82,22 @@ caffeinate -i npm run derive-sizes -- "/Users/karlshouler/Pictures/PicturesSrc/n
   against it. Lightroom rewrites every file on a re-export, so by date one edited photo
   rebuilt the year; by content it rebuilds that one photo. A photo whose bytes match and
   whose files are all there is not even decoded: 2026's 633 originals (8 GB) check in 5 s.
-- **A keyword change rewrites only the manifest.** Tagging in Lightroom and re-exporting
-  changes the file's keywords (XMP and IPTC) and its export timestamp, and nothing that reaches
-  a tier file: `keepExif()` drops both blocks. So every run also records an `imageHash`, the
-  SHA-256 of the JPEG without those two blocks and with the export date blanked in its EXIF,
-  and when only the full hash differs the photo's keywords are re-read and nothing is encoded.
-  The run says `metadata only, no files`; upload just the manifest (`aws s3 cp` below), and the
-  album shows the new tags within five minutes, its manifest cache. A tag must also be on the
-  approved list in `lib/tags.ts`, and a new word there needs a deploy. The one thing left
-  stale is the export date inside the tier files' own EXIF, which nothing reads. Tested in
-  December 2026 by adding and removing keywords with exiftool in the way Lightroom writes them;
-  a real re-export after tagging should show `metadata only` in the dry run, and if it ever
-  shows `14 files` instead, Lightroom changed something else in the file too.
+- **A keyword change rewrites only the manifest** -- when Lightroom's re-export leaves the
+  pixels alone. A re-export changes the keywords (XMP and IPTC), the export timestamp and the
+  embedded preview, and none of them reaches a tier file: `keepExif()` drops XMP and IPTC, and
+  the preview is stripped. So every run also records an `imageHash`, the SHA-256 of the JPEG
+  without its XMP and IPTC, and with its EXIF read as tags, less the preview and the export
+  date. When only the full hash differs, the photo's keywords are re-read and nothing is
+  encoded. The run says `metadata only, no files`; upload just the manifest (`aws s3 cp`
+  below), and the album shows the new tags within five minutes, its manifest cache. A tag must
+  also be on the approved list in `lib/tags.ts`, and a new word there needs a deploy. The one
+  thing left stale is the export date inside the tier files' own EXIF, which nothing reads.
+- **Lightroom often re-renders the pixels, though.** On the first real test, re-exporting 315
+  of 2026's photos after tagging them in December 2026, 54 came out metadata-only. The other
+  261 decoded to slightly different pixels -- at most 3 to 8 levels out of 255, on up to a
+  quarter of the samples, invisible -- so their tier files differ too, and they were rebuilt.
+  Telling those apart would mean decoding every original on every run, which is what the hash
+  exists to avoid. Why Lightroom renders some photos differently on re-export is not known.
 - **Changed bytes otherwise rebuild every file of that photo**, even when its date is older
   than its outputs, which the date check would have called fresh.
 - **Missing files are written**, and nothing else for that photo.
