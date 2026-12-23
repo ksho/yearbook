@@ -149,6 +149,9 @@ export function safeNextPath(value: string | string[] | undefined | null): strin
 
   if (!raw || !raw.startsWith('/')) return '/'
   if (raw.startsWith('//') || raw.startsWith('/\\')) return '/'
+  // Browsers drop tabs and newlines from a URL, so '/<tab>/evil.example' would become
+  // '//evil.example' after the check above. No real path here has a control character.
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return '/'
 
   return raw
 }
