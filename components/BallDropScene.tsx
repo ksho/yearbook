@@ -10,7 +10,6 @@ import {
 import styled from 'styled-components'
 
 import type { BallDrop } from '../lib/ballDrop/engine'
-import type { Look } from '../lib/ballDrop/types'
 
 /** What the page can tell the scene. Every call is safe before it has loaded, or if it never does. */
 export type BallDropHandle = Pick<
@@ -20,9 +19,10 @@ export type BallDropHandle = Pick<
 
 interface IBallDropSceneProps {
   ref: Ref<BallDropHandle>
-  look: Look
   /** The wordmark and field, which the ball hangs above and the windows dim behind. */
   words: RefObject<HTMLElement | null>
+  /** Told once the scene is up, or that it never will be. Must keep its identity. */
+  onReady: (works: boolean) => void
 }
 
 /** Room around the words that counts as behind them. */
@@ -33,13 +33,12 @@ const WORDS_MARGIN = 6
  * page is up, so the field never waits for it. Until it is ready, and for good on a browser
  * without WebGL 2, this is transparent and the page's painted sky shows instead.
  */
-const BallDropScene = ({ ref, look, words }: IBallDropSceneProps) => {
+const BallDropScene = ({ ref, words, onReady }: IBallDropSceneProps) => {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const scene = useRef<BallDrop | null>(null)
-  const currentLook = useRef(look)
   const [ready, setReady] = useState(false)
 
-  // A change that arrives while the scene is still loading is applied once it has.
+  // A change of size that arrives while the scene is still loading is applied once it has.
   const missedChange = useRef(false)
   const rebuild = useCallback(() => {
     if (scene.current) scene.current.resize()
@@ -70,7 +69,6 @@ const BallDropScene = ({ ref, look, words }: IBallDropSceneProps) => {
       const { createBallDrop } = await import('../lib/ballDrop/engine')
       if (mine !== attempt) return
       const created = await createBallDrop(canvas, {
-        look: () => currentLook.current,
         reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
         words: () => {
           const box = words.current?.getBoundingClientRect()
@@ -92,6 +90,7 @@ const BallDropScene = ({ ref, look, words }: IBallDropSceneProps) => {
       if (missedChange.current) created?.resize()
       missedChange.current = false
       setReady(!!created)
+      onReady(!!created)
     }
 
     const stop = () => {
@@ -102,9 +101,10 @@ const BallDropScene = ({ ref, look, words }: IBallDropSceneProps) => {
     }
     // Decoration only, so a failure is logged and the page carries on without it.
     const tryStart = () => {
-      start().catch((error) =>
+      start().catch((error) => {
         console.error('ball drop: could not start', error)
-      )
+        onReady(false)
+      })
     }
 
     // Phones take the GPU away from pages they have put aside, and hand it back later.
@@ -136,13 +136,7 @@ const BallDropScene = ({ ref, look, words }: IBallDropSceneProps) => {
       clearTimeout(settling)
       stop()
     }
-  }, [words, rebuild])
-
-  useEffect(() => {
-    if (currentLook.current === look) return
-    currentLook.current = look
-    rebuild()
-  }, [look, rebuild])
+  }, [words, rebuild, onReady])
 
   return <Canvas ref={canvasRef} $ready={ready} aria-hidden="true" />
 }

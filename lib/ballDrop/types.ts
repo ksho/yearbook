@@ -1,14 +1,6 @@
 // Shared shapes for the ball drop on the passphrase page. See engine.ts for how they fit
 // together. Every length is in CSS pixels, y down, origin at the top left of the canvas.
 
-/** The two looks being compared on the live page. Both are off by default. */
-export interface Look {
-  /** Words to the left and a bigger ball to the right. Ignored where there is no room. */
-  side: boolean
-  /** The lit year on the building under the ball. Without it the ball lands by the river. */
-  yearPanel: boolean
-}
-
 export interface Rect {
   x: number
   y: number
@@ -21,9 +13,8 @@ export interface Layout {
   height: number
   /** Wide enough for the desktop skyline. */
   wide: boolean
-  /** The words really are beside the ball, whether asked for or forced by a short screen. */
+  /** The words are beside the ball: a phone on its side, with no height to stack them. */
   side: boolean
-  yearPanel: boolean
   /** Ball radius, the x it falls down, and its centre at the top and bottom of the fall. */
   radius: number
   poleX: number
@@ -33,18 +24,7 @@ export interface Layout {
   bankY: number
   /** Pixels per foot. The landmarks are drawn from their real heights. */
   scale: number
-  /** The building with the year on it, or null when the panel is off. */
-  panel: {
-    x: number
-    y: number
-    w: number
-    signH: number
-    fontSize: number
-  } | null
-  /**
-   * The stretch of riverbank the landmarks keep clear, centred on the pole: the panel, or
-   * room for the ball when there is no panel.
-   */
+  /** The stretch of riverbank the landmarks keep clear for the ball, centred on the pole. */
   gap: { left: number; right: number }
   /** Where the wordmark and field sit. Windows behind it are dimmed. */
   words: Rect
@@ -68,7 +48,7 @@ export const WINDOW_STRIDE = 7
  */
 export const PIECE_STRIDE = 15
 
-/** Everything the engine needs to know about the city, built once per size and look. */
+/** Everything the engine needs to know about the city, built once per size. */
 export interface City {
   /** The unlit city on transparency, at `pixelRatio`. */
   art: HTMLCanvasElement

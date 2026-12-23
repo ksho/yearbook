@@ -1,4 +1,4 @@
-// Draws the unlit city once per size and look, and lists everything on it that the engine
+// Draws the unlit city once per size, and lists everything on it that the engine
 // lights up: windows, trim, bulbs, beacons, lamps, the clock. Painted back to front, the
 // view across the Schuylkill, so that a nearer building hides what is behind it.
 
@@ -137,7 +137,7 @@ function addWindows(
   style: { warm?: boolean; led?: boolean } = {}
 ) {
   const { layout, random, pitchX, pitchY } = site
-  const { panel, bankY } = layout
+  const { bankY } = layout
   const columns = Math.floor((right - left - 3) / pitchX)
   const margin = (right - left - columns * pitchX) / 2
   const w = pitchX * 0.5
@@ -154,15 +154,6 @@ function addWindows(
       if (
         !contains(shape, x - 0.8, y - 1) ||
         !contains(shape, x + w + 0.8, y + h + 0.1)
-      ) {
-        continue
-      }
-      // Never on top of the building with the year.
-      if (
-        panel &&
-        x + w > panel.x &&
-        x < panel.x + panel.w &&
-        y + h > panel.y
       ) {
         continue
       }
@@ -681,11 +672,11 @@ function drawClubhouse(site: Site, x: number, w: number, index: number) {
 }
 
 /**
- * Boathouse Row: a long run west of the gap on a wide screen, three either side on a
- * phone. With no year panel it carries on across the gap.
+ * Boathouse Row: a long run west of the ball on a wide screen, the whole bank on a phone.
+ * Either way it carries on across the gap where the ball comes down.
  */
 function drawBoathouseRow(site: Site) {
-  const { wide, scale, gap, panel } = site.layout
+  const { wide, scale, gap } = site.layout
 
   if (wide) {
     const w = Math.max(36, scale * 122)
@@ -695,7 +686,6 @@ function drawBoathouseRow(site: Site) {
     for (let x = first; x > scale * 400 + w * 0.5 && count < 12; x -= step) {
       drawClubhouse(site, x, w, count++)
     }
-    if (panel) return
     for (let x = first + step; x < gap.right - w * 0.38; x += step) {
       drawClubhouse(site, x, w, count++)
     }
@@ -707,7 +697,6 @@ function drawBoathouseRow(site: Site) {
     drawClubhouse(site, gap.left - w * (0.55 + i), w, i)
     drawClubhouse(site, gap.right + w * (0.55 + i), w, i + 3)
   }
-  if (panel) return
   const from = gap.left - w * 0.55
   const span = gap.right + w * 0.55 - from
   const spaces = Math.round(span / w)
@@ -722,27 +711,6 @@ function placeLamps(site: Site) {
   if (!wide) return
   for (let x = gap.right + 22; x < width; x += 30) {
     site.lamps.push(x, bankY - 7)
-  }
-}
-
-/** The building the ball lands on. The engine draws the year on its sign. */
-function drawLandingTower(site: Site) {
-  const { ctx } = site
-  const { panel, bankY } = site.layout
-  if (!panel) return
-  const { x, y, w, signH } = panel
-
-  const gradient = ctx.createLinearGradient(x, 0, x + w, 0)
-  gradient.addColorStop(0, '#0b0628')
-  gradient.addColorStop(0.5, '#120a3a')
-  gradient.addColorStop(1, '#070319')
-  ctx.fillStyle = gradient
-  ctx.fillRect(x, y, w, bankY - y)
-
-  // Faint mullions under the sign
-  ctx.fillStyle = 'rgba(255,255,255,.05)'
-  for (let line = x + 6; line < x + w; line += 7) {
-    ctx.fillRect(line, y + signH, 1, bankY - y - signH)
   }
 }
 
@@ -773,17 +741,9 @@ function channels(color: string): [number, number, number] {
 
 /**
  * Flattens the accents into one piece per line segment and rectangle. A nearer building
- * does not hide an earlier accent, so its lights show through; only the pieces wholly
- * behind the year panel are dropped.
+ * does not hide an earlier accent, so its lights show through.
  */
-function packPieces({ accents, layout }: Site): Float32Array {
-  const { panel, bankY } = layout
-  const behindPanel = (a: Point, b: Point) =>
-    !!panel &&
-    [a, b].every(
-      ([x, y]) =>
-        x >= panel.x && x <= panel.x + panel.w && y >= panel.y && y <= bankY
-    )
+function packPieces({ accents }: Site): Float32Array {
   const packed: number[] = []
 
   accents.forEach((accent, index) => {
@@ -798,7 +758,6 @@ function packPieces({ accents, layout }: Site): Float32Array {
       kind: number,
       along: number
     ) => {
-      if (behindPanel(from, to)) return
       packed.push(
         from[0],
         from[1],
@@ -873,7 +832,6 @@ export function buildCity(layout: Layout, pixelRatio: number): City {
   drawTrees(site)
   drawBoathouseRow(site)
   placeLamps(site)
-  drawLandingTower(site)
 
   return {
     art,

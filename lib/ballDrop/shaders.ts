@@ -139,15 +139,15 @@ void main() {
 }`,
 }
 
-/** A texture in a rectangle: the city, the year, the PSFS sign. */
+/** A texture in a rectangle, less its top `skip`: the city, the PSFS sign. */
 const image: ShaderSource = {
   vert: `${VERT}
 uniform vec4 rect;
-uniform vec4 uvRect;
+uniform float skip;
 out vec2 uv;
 void main() {
   vec2 c = corner();
-  uv = uvRect.xy + c * uvRect.zw;
+  uv = vec2(c.x, mix(skip, 1., c.y));
   gl_Position = place(rect.xy + c * rect.zw);
 }`,
   frag: `${FRAG}

@@ -11,13 +11,7 @@
 //   3. the scene itself, straight to the screen
 
 import { buildCity } from './city'
-import {
-  FALL_SECONDS,
-  FIRST_YEAR,
-  PARTY_SECONDS,
-  SIGN_YEAR,
-  STILL_SECONDS,
-} from './constants'
+import { FALL_SECONDS, PARTY_SECONDS, STILL_SECONDS } from './constants'
 import {
   Pool,
   compilePrograms,
@@ -27,7 +21,7 @@ import {
   type Target,
 } from './gl'
 import { computeLayout } from './layout'
-import { drawLettering, type Lettering, type Sprite } from './lettering'
+import { drawPsfs } from './lettering'
 import {
   CLOUD_HEIGHT,
   CLOUD_WIDTH,
@@ -42,7 +36,6 @@ import {
   WINDOW_STRIDE,
   type City,
   type Layout,
-  type Look,
   type Rect,
 } from './types'
 
@@ -55,13 +48,12 @@ export interface BallDrop {
   drop: () => number
   /** Back to the start, for a page the browser kept and has brought back. */
   reset: () => void
-  /** Rebuilds for a new size or look. */
+  /** Rebuilds for a new size. */
   resize: () => void
   destroy: () => void
 }
 
 export interface BallDropOptions {
-  look: () => Look
   /** Where the wordmark and field are, in the canvas's CSS pixels. */
   words: () => Rect
   reducedMotion: boolean
@@ -103,18 +95,7 @@ const POLE_EDGE = hex(0x4a4084)
 const POLE_MIDDLE = hex(0xf2eeff)
 const FITTING = hex(0xb9aee6)
 const FITTING_DARK = hex(0x4a3d86)
-const ROOF_OFF = hex(0x8f79e6)
-const WHITE = hex(0xffffff)
 const WALL = hex(0xffcd96)
-
-/** A bright colour from the wheel, `turn` going once round from 0 to 1. */
-function vivid(turn: number): [number, number, number] {
-  const channel = (n: number) => {
-    const k = (n + turn * 12) % 12
-    return 0.66 - 0.3264 * clamp(Math.min(k - 3, 9 - k), -1, 1)
-  }
-  return [channel(0), channel(8), channel(4)]
-}
 
 interface Firework {
   bursts: number
@@ -134,8 +115,8 @@ interface Stage {
   layout: Layout
   city: City
   art: WebGLTexture | null
-  letters: Lettering
-  lettersTexture: WebGLTexture | null
+  /** The PSFS sign and where it goes, if there is room for the building it stands on. */
+  psfs: { texture: WebGLTexture | null; at: Rect } | null
   windows: Mesh
   pieces: Mesh
   points: Mesh
@@ -200,7 +181,7 @@ async function buildStage(
 ): Promise<Stage> {
   const width = Math.max(1, canvas.clientWidth)
   const height = Math.max(1, canvas.clientHeight)
-  const layout = computeLayout(width, height, options.look(), options.words())
+  const layout = computeLayout(width, height, options.words())
 
   const largest = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number
   const pixelRatio = Math.min(
@@ -216,8 +197,11 @@ async function buildStage(
   const pool = new Pool(gl)
   const art = pool.picture(city.art)
   await breathe()
-  const letters = drawLettering(layout, city.psfs, pixelRatio)
-  const lettersTexture = pool.picture(letters.canvas)
+  const lettering = city.psfs && drawPsfs(city.psfs, pixelRatio)
+  const psfs = lettering && {
+    texture: pool.picture(lettering.canvas),
+    at: lettering.at,
+  }
   await breathe()
 
   // The river shows the city squashed: this many times its own depth, turned over.
@@ -232,8 +216,7 @@ async function buildStage(
     layout,
     city,
     art,
-    letters,
-    lettersTexture,
+    psfs,
     windows: pool.mesh(city.windows, [4, WINDOW_STRIDE - 4], true),
     pieces: pool.mesh(city.pieces, [4, 4, 4, PIECE_STRIDE - 12], true),
     points: pool.mesh(pointsOfLight(layout, city), [4], false),
@@ -588,7 +571,7 @@ class Scene implements BallDrop {
         : 0.22
     if (!still) this.spin = (this.spin + dt * turning) % (Math.PI * 2)
 
-    // How far down the ball is: it gathers speed, then settles onto the roof.
+    // How far down the ball is: it gathers speed, then settles by the river.
     let fallen = mode === LANDED ? 1 : 0
     if (mode === FALLING) {
       const u = since / FALL_SECONDS
@@ -650,7 +633,7 @@ class Scene implements BallDrop {
     gl.bindBuffer(gl.UNIFORM_BUFFER, this.frameBuffer)
     gl.bufferSubData(gl.UNIFORM_BUFFER, 0, this.frame)
 
-    this.layBars(x, y, leadHue)
+    this.layBars(x, y)
     gl.bindBuffer(gl.ARRAY_BUFFER, this.meshes.bars.buffer)
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.bars)
 
@@ -674,10 +657,10 @@ class Scene implements BallDrop {
     this.drawGlow()
     if (still || this.frames % 2) {
       this.aim(stage.mirror, 'mirror')
-      this.drawCity(since, fallen, y, true)
+      this.drawCity(since, y, true)
     }
     this.aim(null, 'screen')
-    this.drawCity(since, fallen, y, false)
+    this.drawCity(since, y, false)
     this.drawForeground(since)
   }
 
@@ -751,14 +734,9 @@ class Scene implements BallDrop {
   }
 
   /** Everything above the river, back to front. The reflection leaves out the fine detail. */
-  private drawCity(
-    since: number,
-    fallen: number,
-    ballY: number,
-    reflection: boolean
-  ) {
+  private drawCity(since: number, ballY: number, reflection: boolean) {
     const { gl, stage, mode, still } = this
-    const { layout, city, letters } = stage
+    const { layout, city, psfs } = stage
     const { width, bankY, radius, topY } = layout
 
     const sky = this.use('sky')
@@ -779,18 +757,16 @@ class Scene implements BallDrop {
     const roofs =
       Math.max(0, Math.floor(bankY - layout.scale * 1160)) / layout.height
     this.bind(stage.art)
-    this.drawSprite(
+    this.drawImage(
       art,
       {
-        at: {
-          x: 0,
-          y: roofs * layout.height,
-          w: width,
-          h: (1 - roofs) * layout.height,
-        },
-        uv: { x: 0, y: roofs, w: 1, h: 1 - roofs },
+        x: 0,
+        y: roofs * layout.height,
+        w: width,
+        h: (1 - roofs) * layout.height,
       },
-      1
+      1,
+      roofs
     )
 
     const windows = this.use('windows')
@@ -824,15 +800,11 @@ class Scene implements BallDrop {
       this.quad()
     }
 
-    const image = this.use('image')
-    this.bind(stage.lettersTexture)
-    if (letters.psfs)
-      this.drawSprite(
-        image,
-        letters.psfs,
-        this.time - this.wrongAt < 0.9 ? 0.2 : 1
-      )
-    if (letters.year) this.drawYear(image, letters.year, fallen)
+    if (psfs) {
+      const image = this.use('image')
+      this.bind(psfs.texture)
+      this.drawImage(image, psfs.at, this.time - this.wrongAt < 0.9 ? 0.2 : 1)
+    }
 
     this.use('bars')
     this.quads(this.meshes.bars, this.barCount)
@@ -848,34 +820,13 @@ class Scene implements BallDrop {
     }
   }
 
-  private drawSprite(
-    { uniform }: Program,
-    { at, uv }: Sprite,
-    opacity: number,
-    shift = 0
-  ) {
+  /** Puts a picture in a rectangle, leaving out the top `skip` (0-1) of it. */
+  private drawImage({ uniform }: Program, at: Rect, opacity: number, skip = 0) {
     const { gl } = this
-    gl.uniform4f(uniform('rect'), at.x + shift, at.y, at.w, at.h)
-    gl.uniform4f(uniform('uvRect'), uv.x, uv.y, uv.w, uv.h)
+    gl.uniform4f(uniform('rect'), at.x, at.y, at.w, at.h)
+    gl.uniform1f(uniform('skip'), skip)
     gl.uniform1f(uniform('opacity'), opacity)
     this.quad()
-  }
-
-  private drawYear(
-    image: Program,
-    year: NonNullable<Lettering['year']>,
-    fallen: number
-  ) {
-    if (this.mode === LANDED) return this.drawSprite(image, year.lit, 1)
-    if (this.mode !== FALLING) return this.drawSprite(image, year.off, 1)
-    this.drawSprite(image, year.blank, 1)
-    const span = SIGN_YEAR - FIRST_YEAR
-    const count = FIRST_YEAR + Math.min(span, Math.floor(fallen * (span + 0.5)))
-    String(count)
-      .split('')
-      .forEach((digit, i) =>
-        this.drawSprite(image, year.digits[Number(digit)], 1, i * year.step)
-      )
   }
 
   private drawFireworks() {
@@ -939,17 +890,9 @@ class Scene implements BallDrop {
     }
   }
 
-  /** The pole, the fittings at either end of the ball, the lit roofline and the river wall. */
-  private layBars(x: number, y: number, leadHue: number) {
-    const {
-      width,
-      bankY,
-      poleX,
-      radius: r,
-      panel,
-      side,
-      words,
-    } = this.stage.layout
+  /** The pole, the fittings at either end of the ball, and the river wall. */
+  private layBars(x: number, y: number) {
+    const { width, bankY, poleX, radius: r, side, words } = this.stage.layout
     this.barCount = 0
     const bar = (
       left: number,
@@ -968,25 +911,15 @@ class Scene implements BallDrop {
     const pole = (from: number, to: number, opacity = 1) =>
       bar(poleX - 2.5, from, 5, to - from, POLE_EDGE, POLE_MIDDLE, opacity)
 
-    const foot = panel ? panel.y : bankY
-    if (side) pole(-9, foot)
+    if (side) pole(-9, bankY)
     else {
       // It fades where it would run through the words.
-      const under = Math.min(foot, words.y + words.h)
+      const under = Math.min(bankY, words.y + words.h)
       pole(-9, words.y)
       pole(words.y, under, 1 - this.wordsShown)
-      pole(under, foot)
+      pole(under, bankY)
     }
 
-    if (panel) {
-      const color =
-        this.mode === LANDED
-          ? WHITE
-          : this.mode === FALLING
-          ? vivid(leadHue)
-          : ROOF_OFF
-      bar(panel.x, panel.y, panel.w, 2, color)
-    }
     bar(-9, bankY - 1, width + 18, 1.2, WALL, WALL, 0.5)
     for (const end of [-1, 1]) {
       bar(

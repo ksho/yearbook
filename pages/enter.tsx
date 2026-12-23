@@ -7,16 +7,12 @@ import styled, { ThemeProvider, css, keyframes } from 'styled-components'
 
 import { darkTheme, GlobalStyles } from '../ThemeConfig'
 import BallDropScene, { type BallDropHandle } from '../components/BallDropScene'
-import type { Look } from '../lib/ballDrop/types'
-import { FEATURES } from '../lib/features'
 import { gateDisabled, safeNextPath } from '../lib/gate'
 
 interface IEnterProps {
   nextPath: string
-  look: Look
+  replay: boolean
 }
-
-const DEFAULT_LOOK: Look = { side: false, yearPanel: true }
 
 // The top of the painted night sky. The page behind it matches, so a phone's status bar and
 // any overscroll stay part of the scene.
@@ -31,19 +27,13 @@ export async function getServerSideProps(context: GetServerSidePropsContext) {
 
   // With the gate switched off this page is a dead end -- a passphrase prompt guarding nothing.
   // Anyone sitting on it, or holding a link to it, gets sent on to where they were going.
-  if (gateDisabled()) {
+  // Except to watch the ball drop again, which asks for nothing.
+  const replay = !!context.query.replay
+  if (gateDisabled() && !replay) {
     return { redirect: { destination, permanent: false } }
   }
 
-  // The comparison buttons keep their state in the address, so a reload keeps the look, a link
-  // shares it, and the server's first paint already has the field in the right place.
-  const look = { ...DEFAULT_LOOK }
-  if (FEATURES.ballDropToggles) {
-    if (context.query.side) look.side = context.query.side === '1'
-    if (context.query.year) look.yearPanel = context.query.year === '1'
-  }
-
-  return { props: { nextPath: destination, look } }
+  return { props: { nextPath: destination, replay } }
 }
 
 // Purely a courtesy to whoever is fumbling the phrase from memory -- it slows the typing, not
@@ -52,7 +42,12 @@ export async function getServerSideProps(context: GetServerSidePropsContext) {
 const COOLDOWN_AFTER_FAILURES = 5
 const COOLDOWN_MS = 30000
 
-const Enter = ({ nextPath, look: initialLook }: IEnterProps) => {
+// Watching it again: a moment to take in the city before the ball drops, and how long to wait
+// for the scene to load before giving up and going back.
+const REPLAY_PAUSE_MS = 1100
+const REPLAY_PATIENCE_MS = 8000
+
+const Enter = ({ nextPath, replay }: IEnterProps) => {
   const [value, setValue] = useState('')
   const [checking, setChecking] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -60,7 +55,7 @@ const Enter = ({ nextPath, look: initialLook }: IEnterProps) => {
   const [lockedUntil, setLockedUntil] = useState(0)
   const [now, setNow] = useState(0)
   const [dropping, setDropping] = useState(false)
-  const [look, setLook] = useState(initialLook)
+  const [sceneWorks, setSceneWorks] = useState<boolean | null>(null) // null until it is known
 
   const failures = useRef(0)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -75,17 +70,50 @@ const Enter = ({ nextPath, look: initialLook }: IEnterProps) => {
   const leave = useCallback(() => {
     if (leaving.current) return
     leaving.current = true
-    window.location.assign(nextPath)
-  }, [nextPath])
+    // A replay takes itself out of the history, or the back button would play it once more.
+    if (replay) window.location.replace(nextPath)
+    else window.location.assign(nextPath)
+  }, [nextPath, replay])
 
-  // The phrase was right and the ball is on its way down. The site opens when the show is over,
-  // or at the first tap or key. A timer rather than the scene's own frames decides that, so
-  // nothing about the animation can keep anyone out.
+  const drop = useCallback(() => {
+    showSeconds.current = scene.current?.drop() ?? 0
+    if (showSeconds.current) {
+      // Puts a phone's keyboard away, so the ball does not land behind it.
+      inputRef.current?.blur()
+      setDropping(true)
+    } else leave()
+  }, [leave])
+
+  // Opened from the album list to watch again. There is no phrase to wait for, so the ball
+  // drops as soon as the scene is up.
+  useEffect(() => {
+    if (!replay || dropping) return
+    if (sceneWorks === false) {
+      leave()
+      return
+    }
+    if (sceneWorks) scene.current?.check() // lights the city up
+    const timer = sceneWorks
+      ? setTimeout(drop, REPLAY_PAUSE_MS)
+      : setTimeout(leave, REPLAY_PATIENCE_MS)
+    return () => clearTimeout(timer)
+  }, [replay, dropping, sceneWorks, drop, leave])
+
+  // The ball is on its way down, and the site opens when the show is over. A timer rather than
+  // the scene's own frames decides that, so nothing about the animation can keep anyone out.
   useEffect(() => {
     if (!dropping) return
 
     prefetchPage(nextPath)
     const timer = setTimeout(leave, showSeconds.current * 1000)
+    return () => clearTimeout(timer)
+  }, [dropping, leave, nextPath])
+
+  // Or it opens at the first tap or key.
+  const skippable = dropping || replay
+  useEffect(() => {
+    if (!skippable) return
+
     const skip = (event: Event) => {
       // Not the Enter that submitted the phrase, still held down.
       if (!(event as KeyboardEvent).repeat) leave()
@@ -93,11 +121,10 @@ const Enter = ({ nextPath, look: initialLook }: IEnterProps) => {
     window.addEventListener('pointerdown', skip)
     window.addEventListener('keydown', skip)
     return () => {
-      clearTimeout(timer)
       window.removeEventListener('pointerdown', skip)
       window.removeEventListener('keydown', skip)
     }
-  }, [dropping, leave, nextPath])
+  }, [skippable, leave])
 
   // Coming back with the browser's back button can restore this page exactly as it was left:
   // ball down, field gone. Start it over.
@@ -114,15 +141,6 @@ const Enter = ({ nextPath, look: initialLook }: IEnterProps) => {
     window.addEventListener('pageshow', onShow)
     return () => window.removeEventListener('pageshow', onShow)
   }, [])
-
-  const toggleLook = (key: keyof Look) => {
-    const next = { ...look, [key]: !look[key] }
-    setLook(next)
-    const url = new URL(window.location.href)
-    url.searchParams.set('side', next.side ? '1' : '0')
-    url.searchParams.set('year', next.yearPanel ? '1' : '0')
-    window.history.replaceState(window.history.state, '', url)
-  }
 
   // Only ticks while a cooldown is running, and clears itself the moment one expires -- both
   // pieces of state go back to 0, which unlocks the field and stops the interval. `now` starts
@@ -169,12 +187,7 @@ const Enter = ({ nextPath, look: initialLook }: IEnterProps) => {
     }
 
     if (accepted) {
-      showSeconds.current = scene.current?.drop() ?? 0
-      if (showSeconds.current) {
-        // Puts a phone's keyboard away, so the ball does not land behind it.
-        inputRef.current?.blur()
-        setDropping(true)
-      } else leave()
+      drop()
       return
     }
 
@@ -211,66 +224,46 @@ const Enter = ({ nextPath, look: initialLook }: IEnterProps) => {
       </Head>
 
       <Page>
-        <BallDropScene ref={scene} look={look} words={wordsRef} />
+        <BallDropScene ref={scene} words={wordsRef} onReady={setSceneWorks} />
 
-        <Words ref={wordsRef} $side={look.side} $gone={dropping}>
+        <Words ref={wordsRef} $gone={dropping}>
           <Wordmark>yearbooks</Wordmark>
 
-          <Form onSubmit={submit}>
-            <Field $shake={shake} onAnimationEnd={() => setShake(false)}>
-              <Input
-                ref={inputRef}
-                type="password"
-                name="passphrase"
-                // Lets a browser or password manager offer to remember it, which is what makes
-                // a six-month session plus the occasional re-entry painless.
-                autoComplete="current-password"
-                autoFocus
-                spellCheck={false}
-                disabled={checking || locked}
-                placeholder={locked ? `try again in ${lockSecondsLeft}s` : 'passphrase'}
-                value={value}
-                onChange={(event) => {
-                  setValue(event.target.value)
-                  scene.current?.type(event.target.value.length)
-                }}
-                aria-label="Passphrase"
-              />
-              {/* A real submit button, not decoration. A form whose only control is a text
-                  field is at the mercy of the browser's implicit-submission rules; this makes
-                  Enter unambiguous, and gives a thumb something to hit on a phone. */}
-              <Go type="submit" disabled={checking || locked} aria-label="Continue">
-                {checking ? '…' : '↵'}
-              </Go>
-            </Field>
+          {!replay && (
+            <Form onSubmit={submit}>
+              <Field $shake={shake} onAnimationEnd={() => setShake(false)}>
+                <Input
+                  ref={inputRef}
+                  type="password"
+                  name="passphrase"
+                  // Lets a browser or password manager offer to remember it, which is what makes
+                  // a six-month session plus the occasional re-entry painless.
+                  autoComplete="current-password"
+                  autoFocus
+                  spellCheck={false}
+                  disabled={checking || locked}
+                  placeholder={locked ? `try again in ${lockSecondsLeft}s` : 'passphrase'}
+                  value={value}
+                  onChange={(event) => {
+                    setValue(event.target.value)
+                    scene.current?.type(event.target.value.length)
+                  }}
+                  aria-label="Passphrase"
+                />
+                {/* A real submit button, not decoration. A form whose only control is a text
+                    field is at the mercy of the browser's implicit-submission rules; this makes
+                    Enter unambiguous, and gives a thumb something to hit on a phone. */}
+                <Go type="submit" disabled={checking || locked} aria-label="Continue">
+                  {checking ? '…' : '↵'}
+                </Go>
+              </Field>
 
-            <Note role="status">{failed ? "that's not it" : ''}</Note>
-          </Form>
+              <Note role="status">{failed ? "that's not it" : ''}</Note>
+            </Form>
+          )}
         </Words>
 
-        {dropping ? (
-          <Skip type="button">tap to skip</Skip>
-        ) : (
-          FEATURES.ballDropToggles && (
-            <Toggles>
-              <Toggle
-                type="button"
-                className="wide-only"
-                aria-pressed={look.side}
-                onClick={() => toggleLook('side')}
-              >
-                field to the side
-              </Toggle>
-              <Toggle
-                type="button"
-                aria-pressed={look.yearPanel}
-                onClick={() => toggleLook('yearPanel')}
-              >
-                year sign
-              </Toggle>
-            </Toggles>
-          )
-        )}
+        {skippable && <Skip type="button">tap to skip</Skip>}
       </Page>
     </ThemeProvider>
   )
@@ -314,9 +307,9 @@ const Page = styled.div`
 `
 
 /* The ball hangs from the top of the page, so the words are placed from there too: below the
-   ball, or, beside it, in the open sky above the tallest building. The sums mirror radius,
-   topY and bankY in lib/ballDrop/layout.ts, and a change to one needs the other. */
-const Words = styled.div<{ $side: boolean; $gone: boolean }>`
+   ball, or beside it on a phone turned on its side. The sums mirror radius and topY in
+   lib/ballDrop/layout.ts, and a change to one needs the other. */
+const Words = styled.div<{ $gone: boolean }>`
   position: absolute;
   left: 50%;
   top: calc(2 * min(23.5vw, 15%) + 4.5% + 22px);
@@ -327,19 +320,11 @@ const Words = styled.div<{ $side: boolean; $gone: boolean }>`
 
   ${WIDE} {
     top: calc(2 * min(23.5vw, 16.5%) + 5.5% + 26px);
-    ${({ $side }) =>
-      $side &&
-      css`
-        left: 27%;
-        top: auto;
-        bottom: calc(50% + max(56px, 12%) + 22px);
-      `}
   }
 
   ${SHORT} {
     left: 27%;
     top: 10%;
-    bottom: auto;
   }
 
   ${({ $gone }) =>
@@ -453,53 +438,17 @@ const Note = styled.div`
   opacity: 0.85;
 `
 
-/* Both sit on the river, clear of a phone's home bar. */
-const onTheRiver = css`
-  position: absolute;
-  left: 50%;
-  bottom: max(8px, env(safe-area-inset-bottom));
-  transform: translateX(-50%);
-`
-
-const Toggles = styled.div`
-  ${onTheRiver}
-  display: flex;
-  gap: 8px;
-
-  /* Below this there is no room beside the ball, so the button would do nothing. */
-  @media (max-width: 899px) {
-    .wide-only {
-      display: none;
-    }
-  }
-`
-
-const Toggle = styled.button`
-  height: 44px;
-  padding: 0 16px;
-  border: 1px solid rgba(255, 255, 255, 0.3);
-  border-radius: 22px;
-  background: rgba(7, 3, 31, 0.7);
-  color: ${({ theme }) => theme.text};
-  font: inherit;
-  font-size: 14px;
-  white-space: nowrap;
-  cursor: pointer;
-
-  &[aria-pressed='true'] {
-    background: ${({ theme }) => theme.text};
-    color: ${NIGHT};
-  }
-`
-
 const appear = keyframes`
   from { opacity: 0; }
 `
 
 /* The whole page skips while the ball is falling; this says so, and is what a keyboard or
-   screen reader finds. */
+   screen reader finds. It sits on the river, clear of a phone's home bar. */
 const Skip = styled.button`
-  ${onTheRiver}
+  position: absolute;
+  left: 50%;
+  bottom: max(8px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
   height: 44px;
   padding: 0 16px;
   border: none;
