@@ -8,4 +8,10 @@ export const FEATURES = {
   // Camera and photo/video filters above each album's grid. Off: the album renders exactly
   // as before, with no filter bar. See components/AlbumFilters.tsx and lib/filters.ts.
   albumFilters: true,
+
+  // TEMPORARY. Two buttons at the foot of the passphrase page for comparing looks: the field
+  // beside the ball (wide screens only), and the lit year under it on or off. Everyone who
+  // reaches the page sees them while this is on. Once a look is chosen, set it as DEFAULT_LOOK
+  // in pages/enter.tsx and turn this off.
+  ballDropToggles: true,
 }

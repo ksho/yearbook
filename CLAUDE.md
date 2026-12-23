@@ -384,6 +384,42 @@ Unauthenticated requests get a 307 to `/enter?next=<original path>`, so deep lin
 
 **Verifying a guess.** `pages/api/gate.ts` -> `verifyPassphrase()` in `lib/passphrase.ts`. That file is deliberately separate from `lib/gate.ts` so that `node:crypto` never gets pulled into the proxy bundle.
 
+### The ball drop
+
+`/enter` is a Times Square ball over a lit Philadelphia. Typing lights up the city, a wrong
+guess turns the ball red and blacks the city out, and the right phrase drops the ball for 2.5 s,
+sets off 2.6 s of fireworks, then opens the site. Any tap or key skips. Built in December 2026.
+
+- **The animation can never keep anyone out.** `drop()` returns how long the show lasts, and a
+  plain timer in `pages/enter.tsx` does the navigating. If the engine has not loaded, WebGL 2 is
+  missing or the GPU is lost, it returns 0 and the site opens at once. The page's own CSS paints
+  the same sky, so nothing looks broken without it.
+- **`SIGN_YEAR` in `lib/ballDrop/constants.ts` is the year on the sign.** Bump it each New Year.
+  The count during the fall runs from `FIRST_YEAR` to it.
+- **Everything moves on the GPU.** JavaScript works out about 45 numbers a frame (~0.3 ms) and
+  `shaders.ts` places every window, facet, spark and snowflake from its own random seeds. Nothing
+  is simulated, so a slow frame never knocks anything out of step. The unlit city is the one
+  painted picture (`city.ts`), done once per screen size. The engine is a separate 21 KB
+  download, fetched after the field works.
+- **Shaders need no `if (reflection)`:** the river is the same scene drawn upside down at low
+  resolution, every other frame, by swapping the `View` uniform block.
+- **It lowers its resolution only if that helps.** A device averaging under 45 fps gets fewer
+  pixels; if the pace does not improve, they go back. An iPhone in Low Power Mode caps every page
+  at 30 fps, and blurring the picture would gain it nothing.
+- **Under reduced motion, or with no graphics chip,** it is a still picture redrawn only when
+  something changes, and there is no fall. Playwright's Chromium does not report its software
+  renderer as slow, so tests see the full animation.
+- **The field is placed by CSS in `pages/enter.tsx`, the ball by `layout.ts`, with the same
+  sums.** That puts the field in the right place in the server's HTML. Change both together.
+- Landmarks are drawn from their real heights in `landmarks.ts`, in feet; City Hall is 1.3x and
+  the order is for looks. A phone has room for six of them, a desktop for eleven plus the bridge
+  and the Art Museum.
+
+**Temporary:** `ballDropToggles` in `lib/features.ts` shows two buttons, the field beside the
+ball (wide screens only) and the year sign on or off. They keep their state in `?side=` and
+`?year=`. Once a look is chosen, set `DEFAULT_LOOK` in `pages/enter.tsx`, and remove the flag, the
+buttons and the query handling.
+
 ### Environment variables
 
 | Var | What it is |
@@ -699,7 +735,8 @@ ends, and had never been on the site. It is now 2022's 53rd clip, as
 2. Export the originals to `~/Pictures/PicturesSrc/new yearbook/{year}/originals/`
 3. Generate the ladder, preview if you like, and upload to `v2/{year}/` -- the three steps in
    **Asset Management**
-4. Put any clip originals in `{year}/video/`, run `derive-clips` on that folder, and upload
+4. Bump `SIGN_YEAR` in `lib/ballDrop/constants.ts`, the year on the passphrase page's sign
+5. Put any clip originals in `{year}/video/`, run `derive-clips` on that folder, and upload
    the MP4s, posters and private clip manifest to `v2/{year}/video/` -- also in **Asset
    Management**
 
