@@ -3,10 +3,12 @@ import '../styles/Home.module.css'
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react'
 import type { GetServerSidePropsContext } from 'next'
 import Head from 'next/head'
+import Router from 'next/router'
 import styled, { ThemeProvider, css, keyframes } from 'styled-components'
 
 import { darkTheme, GlobalStyles } from '../ThemeConfig'
 import BallDropScene, { type BallDropHandle } from '../components/BallDropScene'
+import { LIFT_MS, useCurtain } from '../components/Curtain'
 import { gateDisabled, safeNextPath } from '../lib/gate'
 
 interface IEnterProps {
@@ -42,10 +44,12 @@ export async function getServerSideProps(context: GetServerSidePropsContext) {
 const COOLDOWN_AFTER_FAILURES = 5
 const COOLDOWN_MS = 30000
 
-// Watching it again: a moment to take in the city before the ball drops, and how long to wait
-// for the scene to load before giving up and going back.
+// Watching it again: a moment to take in the city before the ball drops.
 const REPLAY_PAUSE_MS = 1100
-const REPLAY_PATIENCE_MS = 8000
+
+// How long to wait for something that should have loaded by now: the scene on a replay, or the
+// next page once the show is over.
+const PATIENCE_MS = 8000
 
 const Enter = ({ nextPath, replay }: IEnterProps) => {
   const [value, setValue] = useState('')
@@ -55,6 +59,7 @@ const Enter = ({ nextPath, replay }: IEnterProps) => {
   const [lockedUntil, setLockedUntil] = useState(0)
   const [now, setNow] = useState(0)
   const [dropping, setDropping] = useState(false)
+  const [leaving, setLeaving] = useState(false)
   const [sceneWorks, setSceneWorks] = useState<boolean | null>(null) // null until it is known
 
   const failures = useRef(0)
@@ -62,18 +67,33 @@ const Enter = ({ nextPath, replay }: IEnterProps) => {
   const wordsRef = useRef<HTMLDivElement>(null)
   const scene = useRef<BallDropHandle>(null)
   const showSeconds = useRef(0)
-  const leaving = useRef(false)
+  const requested = useRef(false)
+  const { hold, release, lifting } = useCurtain()
 
-  // A full navigation, not router.push: the proxy has to see the new cookie, and it only gets
-  // a say on a real request. Once only: asking again cancels the request already on its way,
-  // so impatient tapping would hold the site back.
-  const leave = useCallback(() => {
-    if (leaving.current) return
-    leaving.current = true
-    // A replay takes itself out of the history, or the back button would play it once more.
-    if (replay) window.location.replace(nextPath)
-    else window.location.assign(nextPath)
-  }, [nextPath, replay])
+  // Fetches the next page behind the show, so it is there to swap in when the show ends. The
+  // browser never leaves this page for it: that freezes the last frame until the new page is
+  // drawn, over a second in Safari. The proxy still has its say, because the page's data is a
+  // real request that carries the new cookie. `replace`, because the back button has no use for
+  // this page once it has been passed.
+  const loadNextPage = useCallback(() => {
+    if (requested.current) return
+    requested.current = true
+    hold()
+    // If it fails, the router loads the page the ordinary way, and so does the timer below.
+    Router.replace(nextPath).catch(() => {})
+  }, [hold, nextPath])
+
+  const leave = useCallback(() => setLeaving(true), [])
+
+  // The show is over. The next page comes through as soon as it is here, which is usually
+  // already; until then the fireworks keep going. If it never comes, ask for it the plain way.
+  useEffect(() => {
+    if (!leaving || lifting) return
+
+    release()
+    const timer = setTimeout(() => window.location.replace(nextPath), PATIENCE_MS)
+    return () => clearTimeout(timer)
+  }, [leaving, lifting, release, nextPath])
 
   const drop = useCallback(() => {
     showSeconds.current = scene.current?.drop() ?? 0
@@ -87,30 +107,29 @@ const Enter = ({ nextPath, replay }: IEnterProps) => {
   // Opened from the album list to watch again. There is no phrase to wait for, so the ball
   // drops as soon as the scene is up.
   useEffect(() => {
-    if (!replay || dropping) return
-    if (sceneWorks === false) {
-      leave()
-      return
-    }
+    if (replay) loadNextPage()
+  }, [replay, loadNextPage])
+
+  useEffect(() => {
+    if (!replay || dropping || leaving) return
     if (sceneWorks) scene.current?.check() // lights the city up
     const timer = sceneWorks
       ? setTimeout(drop, REPLAY_PAUSE_MS)
-      : setTimeout(leave, REPLAY_PATIENCE_MS)
+      : setTimeout(leave, sceneWorks === false ? 0 : PATIENCE_MS)
     return () => clearTimeout(timer)
-  }, [replay, dropping, sceneWorks, drop, leave])
+  }, [replay, dropping, leaving, sceneWorks, drop, leave])
 
   // The ball is on its way down, and the site opens when the show is over. A timer rather than
   // the scene's own frames decides that, so nothing about the animation can keep anyone out.
   useEffect(() => {
     if (!dropping) return
 
-    prefetchPage(nextPath)
     const timer = setTimeout(leave, showSeconds.current * 1000)
     return () => clearTimeout(timer)
-  }, [dropping, leave, nextPath])
+  }, [dropping, leave])
 
   // Or it opens at the first tap or key.
-  const skippable = dropping || replay
+  const skippable = (dropping || replay) && !leaving
   useEffect(() => {
     if (!skippable) return
 
@@ -126,17 +145,11 @@ const Enter = ({ nextPath, replay }: IEnterProps) => {
     }
   }, [skippable, leave])
 
-  // Coming back with the browser's back button can restore this page exactly as it was left:
-  // ball down, field gone. Start it over.
+  // Only after one of the fallbacks above has really left this page can the back button bring
+  // it back as it was left, ball down and field gone. Start it over.
   useEffect(() => {
     const onShow = (event: PageTransitionEvent) => {
-      if (!event.persisted) return
-      leaving.current = false
-      setDropping(false)
-      setChecking(false)
-      setFailed(false)
-      setValue('')
-      scene.current?.reset()
+      if (event.persisted && requested.current) window.location.reload()
     }
     window.addEventListener('pageshow', onShow)
     return () => window.removeEventListener('pageshow', onShow)
@@ -187,6 +200,7 @@ const Enter = ({ nextPath, replay }: IEnterProps) => {
     }
 
     if (accepted) {
+      loadNextPage()
       drop()
       return
     }
@@ -223,7 +237,7 @@ const Enter = ({ nextPath, replay }: IEnterProps) => {
         />
       </Head>
 
-      <Page>
+      <Page $lifting={lifting}>
         <BallDropScene ref={scene} words={wordsRef} onReady={setSceneWorks} />
 
         <Words ref={wordsRef} $gone={dropping}>
@@ -269,32 +283,24 @@ const Enter = ({ nextPath, replay }: IEnterProps) => {
   )
 }
 
-/**
- * Fetches the next page while the ball is falling, so it is there when the show ends. Only
- * Chrome's speculation rules can do this for a page that must not be cached; elsewhere it
- * loads afterwards, as it always did.
- */
-function prefetchPage(path: string) {
-  if (!HTMLScriptElement.supports?.('speculationrules')) return
-  const rules = document.createElement('script')
-  rules.type = 'speculationrules'
-  rules.textContent = JSON.stringify({
-    prefetch: [{ source: 'list', urls: [path], eagerness: 'immediate' }],
-  })
-  document.head.append(rules)
-}
-
 /* Where lib/ballDrop/layout.ts switches to the full skyline: a wide window, or a phone on its
    side. Keep the two in step. */
 const WIDE = '@media (min-width: 900px), (max-height: 519px) and (min-aspect-ratio: 6/5)'
 const SHORT = '@media (max-height: 519px) and (min-aspect-ratio: 6/5)'
 
 /* Paints a plain version of the sky and river in the first HTML, in the colours and places the
-   scene uses, so the page arrives finished and the city fades in over it. */
-const Page = styled.div`
+   scene uses, so the page arrives finished and the city fades in over it. At the end the whole
+   page fades out over the next one, already in place underneath. In vw, not right: 0, so the
+   next page's scrollbar does not narrow it and have the city redrawn halfway through. */
+const Page = styled.div<{ $lifting: boolean }>`
   position: fixed;
-  inset: 0;
+  inset: 0 auto 0 0;
+  width: 100vw;
+  z-index: 10;
   overflow: hidden;
+  opacity: ${({ $lifting }) => ($lifting ? 0 : 1)};
+  pointer-events: ${({ $lifting }) => ($lifting ? 'none' : 'auto')};
+  transition: opacity ${LIFT_MS}ms ease;
   background: linear-gradient(
     ${NIGHT},
     #0f0a3f 26%,

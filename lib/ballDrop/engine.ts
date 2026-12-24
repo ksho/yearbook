@@ -46,8 +46,6 @@ export interface BallDrop {
   wrong: () => void
   /** Starts the fall and says how many seconds the whole show takes. */
   drop: () => number
-  /** Back to the start, for a page the browser kept and has brought back. */
-  reset: () => void
   /** Rebuilds for a new size. */
   resize: () => void
   destroy: () => void
@@ -393,14 +391,6 @@ class Scene implements BallDrop {
     this.enter(FALLING)
     this.planFireworks(this.since + FALL_SECONDS)
     return FALL_SECONDS + PARTY_SECONDS
-  }
-
-  reset() {
-    this.fireworks = []
-    this.ripples = []
-    this.wrongAt = NEVER
-    this.charge = this.chargeTo = 0
-    this.enter(IDLE)
   }
 
   async resize() {

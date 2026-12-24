@@ -12,10 +12,7 @@ import styled from 'styled-components'
 import type { BallDrop } from '../lib/ballDrop/engine'
 
 /** What the page can tell the scene. Every call is safe before it has loaded, or if it never does. */
-export type BallDropHandle = Pick<
-  BallDrop,
-  'type' | 'check' | 'wrong' | 'drop' | 'reset'
->
+export type BallDropHandle = Pick<BallDrop, 'type' | 'check' | 'wrong' | 'drop'>
 
 interface IBallDropSceneProps {
   ref: Ref<BallDropHandle>
@@ -52,7 +49,6 @@ const BallDropScene = ({ ref, words, onReady }: IBallDropSceneProps) => {
       check: () => scene.current?.check(),
       wrong: () => scene.current?.wrong(),
       drop: () => scene.current?.drop() ?? 0,
-      reset: () => scene.current?.reset(),
     }),
     []
   )
@@ -134,7 +130,16 @@ const BallDropScene = ({ ref, words, onReady }: IBallDropSceneProps) => {
       canvas.removeEventListener('webglcontextrestored', tryStart)
       observer.disconnect()
       clearTimeout(settling)
+      const hadContext = !!scene.current
       stop()
+      // The site carries on in the same document, so hand the GPU's memory back now rather
+      // than whenever the browser gets round to it. Only once the canvas is really gone: strict
+      // mode runs this and then starts again on the same one.
+      setTimeout(() => {
+        if (!hadContext || canvas.isConnected) return
+        const gl = canvas.getContext('webgl2')
+        gl?.getExtension('WEBGL_lose_context')?.loseContext()
+      })
     }
   }, [words, rebuild, onReady])
 
