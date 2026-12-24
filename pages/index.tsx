@@ -320,6 +320,15 @@ function Home({ previews }: IHomeProps) {
           <Header>
             <h1 style={{ margin: '6px'}}>yearbooks</h1>
             <HeaderActions>
+              {/* Not prefetched: most visits never press it. */}
+              <ReplayLink
+                href="/enter?replay=1"
+                prefetch={false}
+                title="Watch the ball drop again"
+                aria-label="Watch the ball drop again"
+              >
+                🎆
+              </ReplayLink>
               <LayoutSwitch
                 onClick={toggleLayout}
                 type="button"
@@ -419,6 +428,14 @@ const LayoutSwitch = styled.button`
     font-size: 30px;
     line-height: 1;
     margin: 6px;
+`;
+
+/* Plays the passphrase page's ball drop again, then comes back here. */
+const ReplayLink = styled(Link)`
+    font-size: 30px;
+    line-height: 1;
+    margin: 6px;
+    text-decoration: none;
 `;
 
 /* Silver and gold, kept faint -- it should read as a placeholder catching the light, not as

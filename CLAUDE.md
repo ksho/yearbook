@@ -384,6 +384,51 @@ Unauthenticated requests get a 307 to `/enter?next=<original path>`, so deep lin
 
 **Verifying a guess.** `pages/api/gate.ts` -> `verifyPassphrase()` in `lib/passphrase.ts`. That file is deliberately separate from `lib/gate.ts` so that `node:crypto` never gets pulled into the proxy bundle.
 
+### The ball drop
+
+`/enter` is a Times Square ball over a lit Philadelphia. Typing lights up the city, a wrong
+guess turns the ball red and blacks the city out, and the right phrase drops the ball for 2.5 s,
+sets off 4 s of fireworks, then opens the site. `FALL_SECONDS` and `PARTY_SECONDS` in
+`lib/ballDrop/constants.ts` set both. Any tap or key skips. Built in December 2026.
+
+- **The animation can never keep anyone out.** `drop()` returns how long the show lasts, and a
+  plain timer in `pages/enter.tsx` ends it. If the engine has not loaded, WebGL 2 is missing or
+  the GPU is lost, it returns 0 and the site opens at once. The page's own CSS paints the same
+  sky, so nothing looks broken without it.
+- **The next page loads behind the show and is swapped in, never navigated to.** `Router.replace`
+  runs the moment the phrase is right, and `components/Curtain.tsx`, which `_app.tsx` wraps
+  around every page, keeps `/enter` on screen until the show is over and the page has arrived,
+  then fades one into the other. A slow page means more fireworks, not a pause. It used to be
+  `location.assign`, which left the last frame frozen for about 1.5 s: a browser can stop drawing
+  the old page while it fetches the new one. The gate is no weaker for it, since the page's data
+  goes through `proxy.ts` like any other request. A failed load falls back to an ordinary
+  navigation, and so does one that takes 8 s longer than the show.
+- **There is no year anywhere in it**, so nothing needs bumping each New Year. Karl compared a
+  lit "2027" sign under the ball, and the field beside a bigger ball, against this in December
+  2026 and chose the centred field with no sign. Both are in commit `673af88`.
+- **🎆 in the album list's header plays it again**, through `/enter?replay=1`: no field, the
+  ball drops once the scene is up, then back to the list. It gives up after 8 s, or at once if
+  the scene cannot run, and works with the gate switched off. It replaces itself in the
+  history, as signing in does, or the back button would keep playing it.
+- **Everything moves on the GPU.** JavaScript works out about 45 numbers a frame (~0.3 ms) and
+  `shaders.ts` places every window, facet, spark and snowflake from its own random seeds. Nothing
+  is simulated, so a slow frame never knocks anything out of step. The unlit city is the one
+  painted picture (`city.ts`), done once per screen size. The engine is a separate 21 KB
+  download, fetched after the field works.
+- **Shaders need no `if (reflection)`:** the river is the same scene drawn upside down at low
+  resolution, every other frame, by swapping the `View` uniform block.
+- **It lowers its resolution only if that helps.** A device averaging under 45 fps gets fewer
+  pixels; if the pace does not improve, they go back. An iPhone in Low Power Mode caps every page
+  at 30 fps, and blurring the picture would gain it nothing.
+- **Under reduced motion, or with no graphics chip,** it is a still picture redrawn only when
+  something changes, and there is no fall. Playwright's Chromium does not report its software
+  renderer as slow, so tests see the full animation.
+- **The field is placed by CSS in `pages/enter.tsx`, the ball by `layout.ts`, with the same
+  sums.** That puts the field in the right place in the server's HTML. Change both together.
+- Landmarks are drawn from their real heights in `landmarks.ts`, in feet; City Hall is 1.3x and
+  the order is for looks. A phone has room for six of them, a desktop for eleven plus the bridge
+  and the Art Museum.
+
 ### Environment variables
 
 | Var | What it is |
