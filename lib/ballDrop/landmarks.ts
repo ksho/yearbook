@@ -22,20 +22,21 @@ export interface Tower {
   led?: boolean
   /** Only warm windows. */
   warm?: boolean
+  /** Width of the part that rises above the rest, if the building is not one block. */
+  shaft?: number
+  /** No windows above this height. */
+  windowsTo?: number
   /** It carries the red letters on a rooftop frame. */
   sign?: boolean
   /** Clock face: centre x, centre y, radius. */
   clock?: [number, number, number]
 }
 
+const mirrored = (points: Point[]): Point[] => points.map(([x, y]) => [-x, y])
+
 /** Mirrors the right half of an outline, listed from the ground up, to make the left. */
 const symmetric = (half: Point[]): Point[] =>
-  half.concat(
-    half
-      .slice()
-      .reverse()
-      .map(([x, y]): Point => [-x, y])
-  )
+  half.concat(mirrored(half).reverse())
 
 const box = (x0: number, y0: number, x1: number, y1: number): Point[] => [
   [x0, y0],
@@ -55,6 +56,27 @@ const ICE = '#cfe4ff'
 const AMBER = '#ffc46b'
 const VIOLET = '#b79bff'
 const BLUE = '#6f9bff'
+
+/** City Hall's tower, up its right side from the roof to the statue's feet. */
+const HALL_SIDE: Point[] = [
+  [38, 180],
+  [38, 300],
+  [43, 302],
+  [43, 314],
+  [37, 316],
+  [37, 372],
+  [40, 374],
+  [36, 386],
+  [27, 392],
+  [27, 428],
+  [30, 430],
+  [30, 438],
+  [24, 442],
+  [20, 468],
+  [13, 486],
+  [8, 492],
+  [8, 503],
+]
 
 export type TowerName =
   | 'ctc'
@@ -409,91 +431,232 @@ export const TOWERS: Record<TowerName, Tower> = {
       [62, 152],
       [44, 152],
       [44, 176],
-      [38, 180],
-      [38, 300],
-      [43, 302],
-      [43, 314],
-      [37, 316],
-      [37, 372],
-      [40, 374],
-      [36, 386],
-      [27, 392],
-      [27, 428],
-      [30, 430],
-      [30, 438],
-      [24, 442],
-      [20, 468],
-      [13, 486],
-      [8, 492],
-      [8, 505],
+      ...HALL_SIDE,
     ]),
-    trim: [
-      [
-        [-38, 180],
-        [-38, 300],
-        [-43, 302],
-        [-43, 314],
-      ],
-      [
-        [38, 180],
-        [38, 300],
-        [43, 302],
-        [43, 314],
-      ],
-      [
-        [-37, 316],
-        [-37, 372],
-      ],
-      [
-        [-30, 438],
-        [-24, 442],
-        [-20, 468],
-        [-13, 486],
-        [-8, 492],
-      ],
-      [
-        [30, 438],
-        [24, 442],
-        [20, 468],
-        [13, 486],
-        [8, 492],
-      ],
-    ],
+    trim: [HALL_SIDE, mirrored(HALL_SIDE)],
     panels: [
-      [-22, 394, -14, 428],
-      [-8, 394, 8, 428],
-      [14, 394, 22, 428],
+      [-21, 395, -11, 427],
+      [-5, 395, 5, 427],
+      [11, 395, 21, 427],
     ],
     color: AMBER,
     beacons: [],
     warm: true,
+    shaft: 76,
+    windowsTo: 300,
     clock: [0, 344, 23],
   },
 }
 
-/** William Penn, bigger than life: coat, sleeve held out over the city, broad-brimmed hat. */
-export const PENN: Point[] = [
-  [-10, 503],
-  [-9, 530],
-  [-7, 546],
-  [-20, 533],
-  [-23, 536],
-  [-8, 556],
-  [-4, 558],
-  [-4, 562],
-  [-11, 562],
-  [-11, 565],
-  [-5, 566],
-  [-4, 573],
-  [4, 573],
-  [5, 566],
-  [11, 565],
-  [11, 562],
-  [4, 562],
-  [4, 558],
-  [8, 555],
-  [10, 530],
-  [12, 503],
+export interface StatuePart {
+  points: Point[]
+  /** Bronze in the floodlights if left out. */
+  color?: string
+}
+
+const SHADOW = '#5b2f4e'
+const DARK = '#38194a'
+const FELT = '#a8654f'
+const SKIN = '#f0b676'
+
+/**
+ * William Penn, bigger than life, back to front: a hand held out over the city, and in the
+ * other the charter of Pennsylvania. He is about 40 px tall, so each part is there to be told
+ * from its neighbours rather than looked at.
+ */
+export const PENN: StatuePart[] = [
+  // Plinth
+  {
+    points: [
+      [-11, 503],
+      [-11, 506],
+      [11, 506],
+      [11, 503],
+    ],
+  },
+  // Stockings and shoes
+  {
+    points: [
+      [-6.6, 526],
+      [-6.4, 517],
+      [-5, 510],
+      [-9.6, 508.2],
+      [-9.8, 506],
+      [-1.6, 506],
+      [-1.8, 515],
+      [-1, 526],
+    ],
+  },
+  {
+    points: [
+      [1, 526],
+      [1.6, 515],
+      [1.6, 506],
+      [9.4, 506],
+      [9.2, 508.2],
+      [5, 510],
+      [6.4, 517],
+      [6.6, 526],
+    ],
+  },
+  // The arm bent to his hip
+  {
+    color: SHADOW,
+    points: [
+      [6, 558],
+      [9.6, 556.2],
+      [12, 551],
+      [14.2, 543.6],
+      [12.2, 540],
+      [8, 539.4],
+      [7, 544],
+    ],
+  },
+  // Coat, and the waistcoat where it falls open
+  {
+    points: [
+      [-13.4, 524],
+      [-12, 532],
+      [-7.2, 544],
+      [-8.2, 550],
+      [-9.6, 555.4],
+      [-7, 558],
+      [-2.4, 559.6],
+      [2.4, 559.6],
+      [7, 558],
+      [9, 555.4],
+      [8, 550],
+      [7, 544],
+      [11.4, 532],
+      [12.8, 524],
+      [8, 521.8],
+      [3.6, 522.6],
+      [-3.6, 522.6],
+      [-8, 521.8],
+    ],
+  },
+  {
+    color: SHADOW,
+    points: [
+      [-1.8, 556],
+      [1.8, 556],
+      [1.6, 545],
+      [3.4, 522.6],
+      [-3.4, 522.6],
+      [-1.6, 545],
+    ],
+  },
+  // The charter, rolled up
+  {
+    color: '#fff0cc',
+    points: [
+      [6.4, 541.4],
+      [8.6, 543.6],
+      [17.4, 535.6],
+      [15.2, 533.2],
+    ],
+  },
+  // The arm held out: an open hand, and the sleeve with its deep cuff
+  {
+    color: SKIN,
+    points: [
+      [-18, 549],
+      [-22.6, 549.8],
+      [-27, 548.8],
+      [-26.8, 547.4],
+      [-23.8, 547],
+      [-22, 545],
+      [-18, 545],
+    ],
+  },
+  {
+    points: [
+      [-6.6, 558.2],
+      [-10, 556.4],
+      [-14, 551.4],
+      [-19.4, 551],
+      [-19.8, 543.2],
+      [-13.2, 544.4],
+      [-7.6, 549],
+    ],
+  },
+  // Curls to the shoulder, face, and the linen at his throat
+  {
+    color: DARK,
+    points: [
+      [-4.4, 566],
+      [-6.4, 562],
+      [-6.8, 558],
+      [-5.4, 555.4],
+      [-3, 556.4],
+      [-2, 560],
+      [2, 560],
+      [3, 556.4],
+      [5.4, 555.4],
+      [6.8, 558],
+      [6.4, 562],
+      [4.4, 566],
+    ],
+  },
+  {
+    color: SKIN,
+    points: [
+      [-3.2, 566],
+      [-3.3, 561.8],
+      [-1.8, 558.6],
+      [1.8, 558.6],
+      [3.3, 561.8],
+      [3.2, 566],
+    ],
+  },
+  {
+    color: '#ffe6bd',
+    points: [
+      [-1.6, 558.6],
+      [1.6, 558.6],
+      [2.2, 554],
+      [0, 552.4],
+      [-2.2, 554],
+    ],
+  },
+  // The hat: crown, the underside of the brim catching the light, and its top
+  {
+    color: FELT,
+    points: [
+      [-5.2, 567],
+      [-5, 570.4],
+      [-3.8, 572.6],
+      [-1.6, 573.4],
+      [1.6, 573.4],
+      [3.8, 572.6],
+      [5, 570.4],
+      [5.2, 567],
+    ],
+  },
+  {
+    color: '#ffcf82',
+    points: [
+      [-12.6, 566.2],
+      [-7, 565.2],
+      [0, 564.8],
+      [7, 565.2],
+      [12.6, 566.2],
+      [7, 567.4],
+      [-7, 567.4],
+    ],
+  },
+  {
+    color: FELT,
+    points: [
+      [-12.8, 566.6],
+      [-7, 566.2],
+      [0, 566],
+      [7, 566.2],
+      [12.8, 566.6],
+      [8, 568],
+      [-8, 568],
+    ],
+  },
 ]
 
 /**

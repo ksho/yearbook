@@ -7,6 +7,7 @@ import {
   WINDOW_STRIDE,
   type City,
   type Layout,
+  type Picture,
   type Rect,
   type WindowTint,
 } from './types'
@@ -39,6 +40,7 @@ interface Accent {
 /** Everything the drawing steps share. */
 interface Site {
   ctx: CanvasRenderingContext2D
+  pixelRatio: number
   layout: Layout
   /** Seeded, so the same size always builds the same city. */
   random: () => number
@@ -51,6 +53,7 @@ interface Site {
   beacons: number[]
   lamps: number[]
   clock: City['clock']
+  statue: City['statue']
   psfs: City['psfs']
 }
 
@@ -159,7 +162,7 @@ function addWindows(
       }
       const pick = random()
       let tint: WindowTint = pick < 0.5 ? 0 : pick < 0.82 ? 1 : 2
-      if (style.warm) tint = pick < 0.8 ? 0 : 1
+      if (style.warm) tint = pick < 0.8 ? 0 : 2
       site.windows.push({
         x,
         y,
@@ -173,8 +176,43 @@ function addWindows(
   }
 }
 
-/** Removes the windows a newly painted nearer shape now covers. */
-function hideWindows(
+/** The stretches of a line that lie outside a shape. */
+function outsideOf(shape: Shape, line: Point[]): Point[][] {
+  const runs: Point[][] = []
+  let run: Point[] = []
+  for (let i = 0; i + 1 < line.length; i++) {
+    const [ax, ay] = line[i]
+    const [bx, by] = line[i + 1]
+    const at = (t: number): Point => [mix(ax, bx, t), mix(ay, by, t)]
+
+    // How far along this segment it crosses each side of the shape.
+    const cuts = [0, 1]
+    for (const ring of shape) {
+      ring.forEach(([cx, cy], j) => {
+        const [dx, dy] = ring[(j + 1) % ring.length]
+        const slant = (bx - ax) * (dy - cy) - (by - ay) * (dx - cx)
+        if (!slant) return
+        const t = ((cx - ax) * (dy - cy) - (cy - ay) * (dx - cx)) / slant
+        const u = ((cx - ax) * (by - ay) - (cy - ay) * (bx - ax)) / slant
+        if (t > 0 && t < 1 && u >= 0 && u <= 1) cuts.push(t)
+      })
+    }
+    cuts.sort((a, b) => a - b)
+
+    for (let j = 0; j + 1 < cuts.length; j++) {
+      if (contains(shape, ...at((cuts[j] + cuts[j + 1]) / 2))) {
+        run = []
+        continue
+      }
+      if (!run.length) runs.push((run = [at(cuts[j])]))
+      run.push(at(cuts[j + 1]))
+    }
+  }
+  return runs
+}
+
+/** Removes the windows and lit lines a newly painted nearer shape now covers. */
+function hideBehind(
   site: Site,
   shape: Shape,
   left: number,
@@ -190,6 +228,49 @@ function hideWindows(
       y < top ||
       !contains(shape, x + halfW, y + halfH)
   )
+  for (const accent of site.accents) {
+    accent.lines = accent.lines.flatMap((line) => outsideOf(shape, line))
+  }
+}
+
+/** William Penn as his own picture. `place` turns feet into pixels. */
+function drawPenn(
+  place: (points: Point[]) => Point[],
+  pixelRatio: number
+): Picture {
+  const parts = PENN.map(({ points, color }) => ({
+    points: place(points),
+    color,
+  }))
+  const xs = parts.flatMap(({ points }) => points.map(([x]) => x))
+  const ys = parts.flatMap(({ points }) => points.map(([, y]) => y))
+  const [top, bottom] = [Math.min(...ys), Math.max(...ys)]
+
+  // From one whole pixel to another, so that he is not resampled on the way to the screen.
+  const from = (edge: number) => Math.floor(edge * pixelRatio - 1) / pixelRatio
+  const x = from(Math.min(...xs))
+  const y = from(top)
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.ceil((Math.max(...xs) - x) * pixelRatio) + 1
+  canvas.height = Math.ceil((bottom - y) * pixelRatio) + 1
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('no 2d context for the statue')
+  ctx.scale(pixelRatio, pixelRatio)
+  ctx.translate(-x, -y)
+
+  // Floodlit from the roof below him, so he is brightest at his feet.
+  const bronze = verticalGradient(ctx, top, bottom, [
+    '#a05f52',
+    '#cf8744',
+    '#ffd48a',
+  ])
+  for (const { points, color } of parts) {
+    fillShape(ctx, [points], color || bronze)
+  }
+  return {
+    canvas,
+    at: { x, y, w: canvas.width / pixelRatio, h: canvas.height / pixelRatio },
+  }
 }
 
 /** One landmark standing on the bank, centred on `x`. */
@@ -213,13 +294,13 @@ function drawTower(site: Site, name: TowerName, x: number, enlarge = 1) {
     shape,
     verticalGradient(ctx, top, bankY, ['#2a1a66', '#170d44', '#0a0528'])
   )
-  hideWindows(site, shape, left, right, top)
+  hideBehind(site, shape, left, right, top)
 
   ctx.save()
   tracePath(ctx, shape)
   ctx.clip('evenodd')
   // The face turned away from the ball stays dark.
-  const shadeFrom = x < poleX ? X(-tower.w) : X(tower.w * 0.14)
+  const shadeFrom = x < poleX ? X(-tower.w) : X((tower.shaft || tower.w) * 0.14)
   ctx.fillStyle = 'rgba(3,1,20,.42)'
   ctx.fillRect(shadeFrom, top, tower.w * unit * 0.86, bankY)
   tracePath(ctx, shape)
@@ -227,11 +308,12 @@ function drawTower(site: Site, name: TowerName, x: number, enlarge = 1) {
   ctx.restore()
 
   if (name === 'hall') {
-    fillShape(ctx, [place(PENN)], '#1b1050')
-    outline(ctx, 'rgba(255,214,150,.75)', 0.8)
+    for (const { points } of PENN) fillShape(ctx, [place(points)], '#1b1050')
+    site.statue = drawPenn(place, site.pixelRatio)
   }
 
-  addWindows(site, shape, left, right, top, tower)
+  const topFloor = tower.windowsTo ? Y(tower.windowsTo) : top
+  addWindows(site, shape, left, right, topFloor, tower)
 
   site.accents.push({
     color: tower.color,
@@ -301,7 +383,7 @@ function drawFiller(site: Site, x: number, w: number, h: number, far: boolean) {
     ctx.globalAlpha = 1
     return
   }
-  hideWindows(site, shape, x, x + w, y - w * 0.4)
+  hideBehind(site, shape, x, x + w, y - w * 0.4)
   tracePath(ctx, shape)
   outline(ctx, 'rgba(190,160,255,.16)', 1)
   addWindows(site, shape, x, x + w, y)
@@ -350,60 +432,65 @@ function drawBridge(site: Site) {
   const deck = bankY - 128 * k
   const top = bankY - 392 * k
   const towerX = width - room * 0.27
-  const start = gap.right + room * 0.5
-  const approach = towerX - 60 * k
 
-  const line = (from: Point, to: Point) => {
-    ctx.moveTo(from[0], from[1])
-    ctx.lineTo(to[0], to[1])
+  /** A point on the tower's west (-1) or east (1) leg. The legs lean in as they rise. */
+  const leg = (side: number, y: number): Point => [
+    towerX + side * mix(30, 22, (bankY - y) / (bankY - top)) * k,
+    y,
+  ]
+
+  // The road climbs to the deck, and the west cable is anchored where it sets off.
+  const anchor: Point = [gap.right + room * 0.5, bankY - 60 * k]
+  const crest: Point = [towerX - 60 * k, deck]
+  const road = [anchor, crest, [width, deck] as Point]
+  const roadAt = (x: number) =>
+    x < crest[0]
+      ? mix(anchor[1], deck, (x - anchor[0]) / (crest[0] - anchor[0]))
+      : deck
+
+  // Each side's cable comes off the top of its own leg.
+  const west = cable(anchor, leg(-1, top), 26, 46 * k)
+  const east = cable(leg(1, top), [width + room * 0.35, top], 60, 66 * k)
+  const eastInView = east.filter(([x]) => x < width + 20)
+
+  const stroke = (lines: Point[][], lineWidth: number) => {
+    ctx.beginPath()
+    for (const line of lines) {
+      line.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)))
+    }
+    outline(ctx, '#2c3f9e', lineWidth)
   }
 
-  ctx.strokeStyle = '#2c3f9e'
-
-  // Approach and deck
-  ctx.lineWidth = 5 * k
-  ctx.beginPath()
-  ctx.moveTo(start, bankY - 60 * k)
-  ctx.lineTo(approach, deck)
-  ctx.lineTo(width, deck)
-  ctx.stroke()
-
-  // The two legs of the tower
-  ctx.lineWidth = 9 * k
-  ctx.beginPath()
-  for (const side of [-1, 1]) {
-    line([towerX + side * 30 * k, bankY], [towerX + side * 22 * k, top])
-  }
-  ctx.stroke()
+  stroke([road], 5 * k)
+  stroke(
+    [-1, 1].map((side) => [leg(side, bankY), leg(side, top)]),
+    9 * k
+  )
 
   // Cross bracing above the deck
-  ctx.lineWidth = 4 * k
-  ctx.beginPath()
+  const braces: Point[][] = []
   for (let i = 0; i < 4; i++) {
     const low = mix(deck, top, i / 4)
     const high = mix(deck, top, (i + 1) / 4)
-    line([towerX - 25 * k, low], [towerX + 24 * k, high])
-    line([towerX + 25 * k, low], [towerX - 24 * k, high])
-    line([towerX - 26 * k, high], [towerX + 26 * k, high])
+    braces.push(
+      [leg(-1, low), leg(1, high)],
+      [leg(1, low), leg(-1, high)],
+      [leg(-1, high), leg(1, high)]
+    )
   }
-  ctx.stroke()
+  stroke(braces, 4 * k)
+  stroke([west, eastInView], 3 * k)
 
-  const near = cable([start, bankY - 70 * k], [towerX, top], 26, 34 * k)
-  const far = cable([towerX, top], [width + room * 0.35, top], 60, 66 * k)
-
-  // Suspender ropes down to the deck
-  ctx.lineWidth = 0.7
+  // Suspender ropes down to the road, from everywhere but the ends of the cables
+  const ropes = west.slice(1, -1).concat(eastInView.slice(1))
   ctx.globalAlpha = 0.7
-  ctx.beginPath()
-  for (const [x, y] of near.concat(far)) {
-    if (x >= width || y >= deck) continue
-    const foot =
-      x < approach
-        ? mix(bankY - 60 * k, deck, (x - start) / (approach - start))
-        : deck
-    line([x, y], [x, foot])
-  }
-  ctx.stroke()
+  stroke(
+    ropes.map(([x, y]) => [
+      [x, y],
+      [x, roadAt(x)],
+    ]),
+    0.7
+  )
   ctx.globalAlpha = 1
 
   site.accents.push({
@@ -412,24 +499,10 @@ function drawBridge(site: Site) {
     bulbs: true,
     rects: [],
     lines: [
-      near,
-      far.filter(([x]) => x < width + 20),
-      [
-        [towerX - 22 * k, top],
-        [towerX + 22 * k, top],
-      ],
-      [
-        [towerX - 29 * k, deck],
-        [towerX - 22 * k, top],
-      ],
-      [
-        [towerX + 29 * k, deck],
-        [towerX + 22 * k, top],
-      ],
-      [
-        [approach, deck],
-        [width, deck],
-      ],
+      west,
+      eastInView,
+      [leg(-1, deck), leg(-1, top), leg(1, top), leg(1, deck)],
+      road,
     ],
   })
   site.beacons.push(towerX - 20 * k, top - 3, towerX + 20 * k, top - 3)
@@ -646,7 +719,7 @@ function drawClubhouse(site: Site, x: number, w: number, index: number) {
     ([u, v]): Point => [x + u * w, base - v * h]
   )
   fillShape(site.ctx, [ring], '#0b0528')
-  hideWindows(site, [ring], x - w / 2, x + w / 2, site.layout.bankY - h * 1.2)
+  hideBehind(site, [ring], x - w / 2, x + w / 2, site.layout.bankY - h * 1.2)
 
   const porch = base - h * 0.32
   const doorway = (from: number): Rect => ({
@@ -739,10 +812,7 @@ function channels(color: string): [number, number, number] {
   return [(value >> 16) / 255, ((value >> 8) & 255) / 255, (value & 255) / 255]
 }
 
-/**
- * Flattens the accents into one piece per line segment and rectangle. A nearer building
- * does not hide an earlier accent, so its lights show through.
- */
+/** Flattens the accents into one piece per line segment and rectangle. */
 function packPieces({ accents }: Site): Float32Array {
   const packed: number[] = []
 
@@ -810,6 +880,7 @@ export function buildCity(layout: Layout, pixelRatio: number): City {
   const random = seededRandom(1682)
   const site: Site = {
     ctx,
+    pixelRatio,
     layout,
     random,
     between: (min, max) => min + random() * (max - min),
@@ -820,6 +891,7 @@ export function buildCity(layout: Layout, pixelRatio: number): City {
     beacons: [],
     lamps: [],
     clock: { x: 0, y: 0, r: 0 },
+    statue: null,
     psfs: null,
   }
 
@@ -841,6 +913,7 @@ export function buildCity(layout: Layout, pixelRatio: number): City {
     beacons: new Float32Array(site.beacons),
     lamps: new Float32Array(site.lamps),
     clock: site.clock,
+    statue: site.statue,
     psfs: site.psfs,
   }
 }
