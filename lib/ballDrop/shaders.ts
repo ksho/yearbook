@@ -284,9 +284,10 @@ void main() {
   if (kind.x > 1.5) { color = vec4(tint.rgb, 1.) * tint.a; return; }
   float t, u, d = toSegment(segment.xy, segment.zw, t);
   // Where two segments meet, only the nearer one paints, so a corner is no brighter than the
-  // line leading into it.
+  // line leading into it. The two tests overlap by a hair, or rounding would leave dark specks
+  // that neither paints.
   if (neighbours.xy != segment.xy && toSegment(neighbours.xy, segment.xy, u) < d + 1e-3) discard;
-  if (neighbours.zw != segment.zw && toSegment(segment.zw, neighbours.zw, u) < d) discard;
+  if (neighbours.zw != segment.zw && toSegment(segment.zw, neighbours.zw, u) < d - 2e-3) discard;
   float soft = .5 / pointScale, core;
   if (kind.x > .5) {
     float gap = wide > .5 ? 4. : 3.5;

@@ -1,13 +1,7 @@
-import type { City, Rect } from './types'
+import type { City, Picture } from './types'
 
 /** How far the neon glow is allowed to spill past the letters. */
 const SPILL = 20
-
-export interface Lettering {
-  canvas: HTMLCanvasElement
-  /** Where the picture goes on screen. */
-  at: Rect
-}
 
 /**
  * The PSFS letters with their red glow, drawn once: blurred text is the slowest thing a 2D
@@ -16,7 +10,7 @@ export interface Lettering {
 export function drawPsfs(
   { x, y, size, maxWidth }: NonNullable<City['psfs']>,
   pixelRatio: number
-): Lettering {
+): Picture {
   const canvas = document.createElement('canvas')
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('no 2d context for the lettering')

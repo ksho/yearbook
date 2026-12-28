@@ -425,6 +425,10 @@ sets off 4 s of fireworks, then opens the site. `FALL_SECONDS` and `PARTY_SECOND
   renderer as slow, so tests see the full animation.
 - **The field is placed by CSS in `pages/enter.tsx`, the ball by `layout.ts`, with the same
   sums.** That puts the field in the right place in the server's HTML. Change both together.
+- **A nearer building hides the windows and neon behind it.** `hideBehind()` in `city.ts` cuts
+  them away as each building is painted, so anything new has to be added back to front.
+- **William Penn and the PSFS letters are their own pictures**, laid over the city, so that they go
+  dark with everything else on a wrong guess. Anything painted into the city stays lit.
 - Landmarks are drawn from their real heights in `landmarks.ts`, in feet; City Hall is 1.3x and
   the order is for looks. A phone has room for six of them, a desktop for eleven plus the bridge
   and the Art Museum.

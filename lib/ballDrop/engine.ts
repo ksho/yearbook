@@ -113,8 +113,8 @@ interface Stage {
   layout: Layout
   city: City
   art: WebGLTexture | null
-  /** The PSFS sign and where it goes, if there is room for the building it stands on. */
-  psfs: { texture: WebGLTexture | null; at: Rect } | null
+  /** William Penn, and the PSFS sign if there is room for the building it stands on. */
+  overlays: { texture: WebGLTexture | null; at: Rect }[]
   windows: Mesh
   pieces: Mesh
   points: Mesh
@@ -195,11 +195,14 @@ async function buildStage(
   const pool = new Pool(gl)
   const art = pool.picture(city.art)
   await breathe()
-  const lettering = city.psfs && drawPsfs(city.psfs, pixelRatio)
-  const psfs = lettering && {
-    texture: pool.picture(lettering.canvas),
-    at: lettering.at,
-  }
+  const pictures = [
+    city.statue,
+    city.psfs && drawPsfs(city.psfs, pixelRatio),
+  ].filter((picture) => !!picture)
+  const overlays = pictures.map(({ canvas, at }) => ({
+    texture: pool.picture(canvas),
+    at,
+  }))
   await breathe()
 
   // The river shows the city squashed: this many times its own depth, turned over.
@@ -214,7 +217,7 @@ async function buildStage(
     layout,
     city,
     art,
-    psfs,
+    overlays,
     windows: pool.mesh(city.windows, [4, WINDOW_STRIDE - 4], true),
     pieces: pool.mesh(city.pieces, [4, 4, 4, PIECE_STRIDE - 12], true),
     points: pool.mesh(pointsOfLight(layout, city), [4], false),
@@ -726,7 +729,7 @@ class Scene implements BallDrop {
   /** Everything above the river, back to front. The reflection leaves out the fine detail. */
   private drawCity(since: number, ballY: number, reflection: boolean) {
     const { gl, stage, mode, still } = this
-    const { layout, city, psfs } = stage
+    const { layout, city, overlays } = stage
     const { width, bankY, radius, topY } = layout
 
     const sky = this.use('sky')
@@ -790,10 +793,10 @@ class Scene implements BallDrop {
       this.quad()
     }
 
-    if (psfs) {
-      const image = this.use('image')
-      this.bind(psfs.texture)
-      this.drawImage(image, psfs.at, this.time - this.wrongAt < 0.9 ? 0.2 : 1)
+    const image = this.use('image')
+    for (const { texture, at } of overlays) {
+      this.bind(texture)
+      this.drawImage(image, at, this.time - this.wrongAt < 0.9 ? 0.2 : 1)
     }
 
     this.use('bars')

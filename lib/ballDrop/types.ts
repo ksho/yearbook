@@ -48,6 +48,13 @@ export const WINDOW_STRIDE = 7
  */
 export const PIECE_STRIDE = 15
 
+/** A picture that is drawn over the city rather than into it, so that it can go dark. */
+export interface Picture {
+  canvas: HTMLCanvasElement
+  /** Where it goes on screen. */
+  at: Rect
+}
+
 /** Everything the engine needs to know about the city, built once per size. */
 export interface City {
   /** The unlit city on transparency, at `pixelRatio`. */
@@ -61,6 +68,8 @@ export interface City {
   /** Lamps along the riverbank. x, y pairs. */
   lamps: Float32Array
   clock: { x: number; y: number; r: number }
+  /** William Penn in his floodlights. `art` has only his silhouette. */
+  statue: Picture | null
   /** The PSFS letters: baseline centre, font size and the widest they may run. */
   psfs: { x: number; y: number; size: number; maxWidth: number } | null
 }
