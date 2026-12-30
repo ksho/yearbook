@@ -15,7 +15,6 @@ import {
   sizesFor,
   srcSetFor,
 } from '../lib/responsive';
-// import LazyImage from './LazyImage';
 
 const BATCH_SIZE = 15;
 

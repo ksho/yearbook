@@ -14,8 +14,8 @@ export const ASSET_HOST =
 // Key prefix for everything the album reads: listings, manifests and tier URLs alike.
 //
 // Regenerating a year renames its files -- the current Lightroom preset appends a sequence
-// number, so 2014 through 2022 came back as 20160101-010156-2936.webp where the bucket
-// holds 20160101-010156.jpg. Uploading those into the existing paths would leave both
+// number, so 2014 through 2022 came back as 20160101-120000-0001.webp where the bucket
+// holds 20160101-120000.jpg. Uploading those into the existing paths would leave both
 // copies sitting there and every photo in those years would list twice. Writing the new
 // ladder under its own prefix sidesteps that entirely: nothing overwrites, nothing has to
 // be deleted, and the old paths stay exactly as they are, still cached at the edge, so a

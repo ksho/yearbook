@@ -8,10 +8,10 @@ import { AlbumManifest, ClipManifest } from './responsive'
 // preview strips read through here so there is one definition of "what is in a year".
 
 const SUPPORTED_FILES = ['jpg', 'gif', 'webp', 'mp4']
-const BUCKET = 'yearbook-assets'
+const BUCKET = process.env.AWS_S3_BUCKET || 'yearbook-assets'
 
 const s3 = new S3Client({
-  region: 'us-east-1',
+  region: process.env.AWS_S3_REGION || 'us-east-1',
   credentials: {
     accessKeyId: process.env.AWS_S3_ACCESS_KEY as string,
     secretAccessKey: process.env.AWS_S3_SECRET as string,
@@ -241,7 +241,7 @@ async function fetchAlbum(year: string): Promise<string[]> {
 
   // A year's clips come from one place or the other, never both. Once any MP4 exists the
   // old animated WebPs are ignored wholesale: their names carry the old recipe's suffix
-  // (20220911-105347_40) while the MP4s are named after the originals (20220911-105347), and
+  // (20220101-120000_40) while the MP4s are named after the originals (20220101-120000), and
   // a clip whose original was trimmed or renamed would not match at all. Switching per year
   // needs no names to line up, and leaves the old files in place as a rollback until
   // video/webp/ is deleted. full/800px is the anchor: written for every clip, and
@@ -292,7 +292,7 @@ export async function listAlbum(year: string): Promise<string[]> {
 }
 
 // Every key across all 15 years is named YYYYMMDD-... -- both the stills
-// (20250102-202907-9243.webp) and the clips (20250301-IMG_1286-...webp or .mp4).
+// (20250101-120000-0001.webp) and the clips (20250101-120000-IMG_0001.mp4).
 // derive-clips.mjs refuses a source without the prefix for exactly this reason.
 const DATE_RE = /^(\d{4})(\d{2})(\d{2})/
 

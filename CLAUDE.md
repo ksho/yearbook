@@ -8,6 +8,10 @@ This is a Next.js photo yearbook application that displays annual photo collecti
 
 The whole site sits behind a shared passphrase -- see **Passphrase gate** below.
 
+`README.md` is the public, fork-facing guide; its bucket setup uses a bucket policy where this
+bucket uses ACLs, because S3 turns ACLs off on new buckets. `.env.example` lists every variable:
+add new ones there too.
+
 ## Development Commands
 
 ### Core Commands
@@ -128,6 +132,8 @@ SITE_GATE_DISABLED=true NEXT_PUBLIC_ASSET_PREFIX= NEXT_PUBLIC_ASSET_HOST=http://
 `YEARBOOK_MANIFEST_DIR` makes both the listing and the manifest come from disk instead of S3,
 and the asset host serves the same folder. `NEXT_PUBLIC_ASSET_PREFIX=` is deliberately set to
 empty: the export folder has no `v2/` level. Only years present locally will render.
+`.claude/launch.json` has both of these as launch configs; set `YEARBOOK_LOCAL_DIR` if the export
+folder is somewhere else.
 
 **3. Upload**
 
@@ -266,7 +272,7 @@ No flags needed for speed or for keeping the laptop usable. Since December 2026 
   ffmpeg run decodes, resizes and tonemaps the widest stale span (the whole clip, when the
   full set is stale too) and trims each loop out of it by frame number. Before, every loop
   and the full clip was its own run, decoding the middle of a 4K original five times.
-- **Decodes on the media engine** (`-hwaccel videotoolbox`), not the CPU. `--no-hwaccel`
+- **Decodes on the media engine** (`-hwaccel videotoolbox`) on a Mac, and on the CPU anywhere else. `--no-hwaccel`
   turns it off for comparisons. HEVC and H.264 decoding are exactly specified, and the
   hardware and software paths gave byte-identical files, posters included, on five 2026
   clips: four HDR, one SDR, one portrait.
@@ -479,7 +485,7 @@ What a rate limiter would actually protect is the Vercel invoice, if someone ham
 
 **Home Page** (`pages/index.tsx`):
 - Landing page listing all years with descriptions
-- Each year's data is hardcoded in the `ALBUMS` array
+- Each year and its description is hardcoded in the `ALBUMS` array in `content/albums.ts`, kept apart from the page so a fork replaces one file
 - Links to individual album pages at `/album/[year]`
 - Previews each year as a filmstrip (8 tiles, 100x72) or a micro grid (72 tiles, 34x24, the
   default). The strip loads the 200px tier. The grid loads the 120px tier, which exists for
@@ -514,10 +520,6 @@ What a rate limiter would actually protect is the Vercel invoice, if someone ham
 - Under `prefers-reduced-motion` the poster stays, with a play glyph, and no MP4 is fetched. A tile whose autoplay the browser refuses gets the same glyph -- Safari on a Mac in Low Power Mode refuses every muted autoplay, as iOS does, and nothing in the page can override it. Clips on screen restart when the tab becomes visible again: Safari pauses them while it is hidden and does not resume them
 - Anything without a manifest entry -- an old year's photo, or a clip from a year still on animated WebP -- falls back to a single `<img>` at `imageSizeMed`
 - Grid wrapper uses `flex-wrap: wrap` to create justified row layout on desktop, stacks vertically on mobile
-
-**LazyImage** (`components/LazyImage.tsx`):
-- Currently unused but available for progressive image loading
-- Loads placeholder first, then swaps to full image when ready
 
 **SharedComponents** (`components/SharedComponents.ts`):
 - Reusable styled-components used across pages
@@ -567,7 +569,7 @@ The app fetches image lists from S3 using AWS SDK v3 in `getServerSideProps`:
 - That key needs `s3:ListBucket` for the listings and `s3:GetObject` for the manifests, which
   are the one private object type in the bucket. A manifest the key cannot read is logged and
   the album falls back to unsized single images; only a missing one (`NoSuchKey`) is silent
-- Bucket: `yearbook-assets`
+- Bucket: `yearbook-assets` in `us-east-1`, unless `AWS_S3_BUCKET` / `AWS_S3_REGION` say otherwise
 - Supported formats: jpg, gif, webp, mp4. AVIF never appears in a listing -- the 200px tier the album lists is WebP only -- and is only ever reached through the srcset
 
 **Everything is read through a key prefix, currently `v2/`.** `KEY_PREFIX` in
@@ -599,6 +601,8 @@ clean prefix it never fires; it is there so a stray old file can never bring a d
 
 | Variable | What it does |
 |---|---|
+| `AWS_S3_BUCKET` | Overrides the bucket. For forks; unset in production |
+| `AWS_S3_REGION` | Overrides the bucket's region. For forks; unset in production |
 | `NEXT_PUBLIC_ASSET_PREFIX` | Overrides `KEY_PREFIX`. Set it to empty for the old root layout or a local preview |
 | `NEXT_PUBLIC_ASSET_HOST` | Overrides the CDN host. May include a scheme (`http://127.0.0.1:8081`), which a local preview needs |
 | `YEARBOOK_MANIFEST_DIR` | Read listings and manifests from this local folder instead of S3. Local preview only |
@@ -744,7 +748,7 @@ ends, and had never been on the site. It is now 2022's 53rd clip, as
 
 ## Adding a New Year
 
-1. Add the year to the `ALBUMS` array in `pages/index.tsx`, with its description paragraphs
+1. Add the year to the `ALBUMS` array in `content/albums.ts`, with its description paragraphs
 2. Export the originals to `~/Pictures/PicturesSrc/new yearbook/{year}/originals/`
 3. Generate the ladder, preview if you like, and upload to `v2/{year}/` -- the three steps in
    **Asset Management**
@@ -759,7 +763,6 @@ each photo and clip, so the old step of editing `imageSizeMed` in `AlbumContent.
 ## Deployment
 
 - Hosted on Vercel
-- Image remote patterns configured in `next.config.js` to allow S3 URLs
 - React strict mode enabled
 
 ## Recent Upgrades
