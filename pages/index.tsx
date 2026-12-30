@@ -15,8 +15,16 @@ const ALBUMS = [
   {
     year: 2026,
     description: [
-      // TODO: write the 2026 description before this merges -- not shipping until 12/31/26.
-      `2026 description coming soon.`,
+      // TODO: fill in the career clause in the first paragraph before this merges.
+      `Our family is full of gratitude for the year we’ve had together. Graduating through food allergies, overcoming injury, celebrating our 10 year anniversary, and <something about career>`,
+
+      `Angela knocked off 71 books this year. We don’t have the exact metrics, but there were a lot of fairies involved. She kicked off training for the MCM in the alleys of Florence, worked through an injury, and found redemption at the Philly Half. Angela found Noah Kahan reaching into her soul, which has rubbed off on Henry.`,
+
+      `Jack is hoping to up his baseball training in 2027. Him and Mom completed Order of the Phoenix, Half-Blood Prince, and are vigorously on their way through Deathly Hallows. Jack loves organizing his Pokemon cards, playing chess, wrestling with Henry in the basement, and simulating plays with Super Bowl 52 on in the background.`,
+
+      `Henry is a performer — and takes all opportunities to pick up the microphone or flex his dance moves. He looks to Jack for what’s cool as well as words we wish he wouldn’t know just yet! He’s enjoying his time in school as a “Bluebird” and says he is ready to be a “Rainbow.”`,
+
+      `Karl loves coaching baseball and playing instruments with the boys. He’s tackled understanding his biomarkers and how to move them — though it’s probably time to stop having Claude track macros. He also left Perpay, spun up a business, and for the first time in 20 years is really looking at what the next 20 look like. Top two memories are Jack’s bottom of the 9th, 2-out, 2x RBI in his last playoff game, and dinners in Florence with the fam.`,
     ]
   },
   {
