@@ -102,7 +102,8 @@ function parseArgs(argv) {
     force: false,
     changed: false,
     dryRun: false,
-    hwaccel: true,
+    // VideoToolbox is Apple's, so everywhere else decodes on the CPU.
+    hwaccel: process.platform === 'darwin',
     only: null,
     // Measured on an M4 Max, five 2026 clips (4K HDR, 3 min in all): one at a time 93 s,
     // two 82 s, three 80 s. One clip already keeps ~11 of the 16 cores busy, so a third
@@ -154,7 +155,7 @@ function parseArgs(argv) {
     console.error(`  --preset P           x264 preset (default ${DEFAULTS.preset})`)
     console.error(`  --tiers 400,800      override the loop's ladder; ${ANCHOR_TIER} is always written`)
     console.error('  --concurrency N      clips in flight at once (default 2; 3 gains almost nothing more)')
-    console.error('  --no-hwaccel         decode on the CPU instead of the media engine (for comparing)')
+    console.error('  --no-hwaccel         decode on the CPU instead of on a Mac media engine (for comparing)')
     console.error('  --changed            go by content, not dates: skip sources whose bytes are unchanged,')
     console.error('                         and delete the outputs of sources that are gone')
     console.error('  --force              rebuild outputs that already exist')
@@ -184,7 +185,7 @@ function run(cmd, args, { input } = {}) {
       err = (err + chunk).slice(-4000)
     })
     child.on('error', (error) =>
-      reject(error.code === 'ENOENT' ? new Error(`${cmd} not found -- brew install ffmpeg`) : error)
+      reject(error.code === 'ENOENT' ? new Error(`${cmd} not found -- install ffmpeg (on a Mac, brew install ffmpeg)`) : error)
     )
     child.on('close', (code) => {
       if (code === 0) resolvePromise(Buffer.concat(out))

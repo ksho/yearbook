@@ -18,7 +18,8 @@ export const config = {
      * Everything except:
      *   enter        the gate page itself
      *   api/gate     the endpoint that issues the cookie
-     *   _next/*      build output and the image optimizer
+     *   _next/*      build output and the image optimizer. Public, so nothing private can be
+     *                written into a component; page data (/_next/data) is still gated
      *   favicon.ico, robots.txt, vercel.svg
      *                files a browser or crawler asks for by name, and which give nothing away
      */

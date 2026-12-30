@@ -51,7 +51,7 @@ export interface AlbumManifest {
 }
 
 // Keyed by the filename without its extension, which is what the manifest records and what
-// an S3 key ends with. Album keys look like '2025/200px/20250102-202907-9243.webp'.
+// an S3 key ends with. Album keys look like '2025/200px/20250101-120000-0001.webp'.
 export type PhotoIndex = Record<string, PhotoMeta>
 
 export const photoSlug = (key: string) => (key.split('/').pop() ?? key).replace(/\.[^.]+$/, '')
@@ -107,7 +107,7 @@ export const tierUrl = (year: string, tier: number, name: string, format: string
 // scripts/derive-sizes.mjs for why this number and not a smaller one.
 export const THUMB_TIER = 120
 
-// Album keys look like 'v2/2025/200px/20250102-202907-9243.webp'. Only a still in the
+// Album keys look like 'v2/2025/200px/20250101-120000-0001.webp'. Only a still in the
 // 200px folder has a sibling in the thumb tier -- clips live under video/webp and never
 // entered the ladder -- so anything else gets null and the caller keeps its own URL.
 const STILL_KEY_RE = /(\d{4})\/200px\/([^/]+)\.webp$/
