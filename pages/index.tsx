@@ -8,9 +8,13 @@ import { lightTheme, darkTheme, GlobalStyles, THEMES } from '../ThemeConfig';
 import Link from 'next/link';
 import { Header, LightSwitch, MainContent, MainContentWrapper, TopBar } from '../components/SharedComponents';
 import { assetUrl } from '../AssetConfig';
-import { ALBUMS } from '../content/albums';
-import { fileName, listAlbum, spreadSample } from '../lib/photos';
+import { Descriptions } from '../lib/descriptions';
+import { fileName, listAlbum, loadDescriptions, spreadSample } from '../lib/photos';
 import { thumbUrl } from '../lib/responsive';
+
+// The years on the page, newest first. Only the numbers: everything in this file ends up in a
+// public JavaScript bundle, so the words come from loadDescriptions() at request time.
+const YEARS = [2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017, 2016, 2015, 2014, 2013, 2012, 2011];
 
 // Two ways to preview a year in the same footprint: one row of readable thumbnails, or three
 // rows of small ones holding roughly nine times as many shots. Switched from the header.
@@ -30,14 +34,17 @@ interface IYearPreview {
 
 interface IHomeProps {
   previews: Record<string, IYearPreview>,
+  descriptions: Descriptions,
 }
 
 // Pulls a handful of thumbnails per year so the index reads as a contact sheet instead of
 // a wall of text. listAlbum() caches per year, so this only hits S3 once every few minutes.
 export async function getServerSideProps() {
+  const words = loadDescriptions();
+
   const entries = await Promise.all(
-    ALBUMS.map(async (album) => {
-      const year = String(album.year);
+    YEARS.map(async (album) => {
+      const year = String(album);
 
       try {
         // Stills only. A clip has no small size -- it is one animated file, 5-8 MB on
@@ -62,7 +69,11 @@ export async function getServerSideProps() {
     })
   );
 
-  return { props: { previews: Object.fromEntries(entries) } };
+  // Only the years on the page, so next year's words can sit in the file before it launches.
+  const byYear = await words;
+  const descriptions = Object.fromEntries(YEARS.map((year) => [year, byYear[year] ?? []]));
+
+  return { props: { previews: Object.fromEntries(entries), descriptions } };
 }
 
 const LAYOUTS = {
@@ -182,7 +193,7 @@ function Preview({ layout, children }: { layout: PreviewLayout, children: React.
 
 const photoSlug = (key: string) => fileName(key).replace(/\.[^.]+$/, '');
 
-function Home({ previews }: IHomeProps) {
+function Home({ previews, descriptions }: IHomeProps) {
   const [theme, setTheme] = useState(THEMES.DARK.name);
   const [layout, setLayout] = useState<PreviewLayout>(LAYOUTS.GRID);
 
@@ -225,16 +236,16 @@ function Home({ previews }: IHomeProps) {
             </HeaderActions>
           </Header>
           <div style={{ margin: '6px'}}>
-            {ALBUMS.map((a) => {
-              const preview = previews?.[String(a.year)];
+            {YEARS.map((year) => {
+              const preview = previews?.[String(year)];
               const counts = yearCounts(preview);
 
               return (
-                <div key={a.year} style={{letterSpacing: '0.03em', lineHeight: '1.5em'}}>
+                <div key={year} style={{letterSpacing: '0.03em', lineHeight: '1.5em'}}>
                   <YearRow>
                     <YearHeader>
-                      <Link href={`/album/${a.year}/`}>
-                        {a.year}
+                      <Link href={`/album/${year}/`}>
+                        {year}
                         <YearArrow aria-hidden="true">→</YearArrow>
                       </Link>
                     </YearHeader>
@@ -252,22 +263,22 @@ function Home({ previews }: IHomeProps) {
                             // screen; the grid's 34x24 ones only need the thumb tier.
                             src={(layout === LAYOUTS.GRID && thumbUrl(key)) || assetUrl(key)}
                             fallbackSrc={assetUrl(key)}
-                            href={`/album/${a.year}/#photo=${encodeURIComponent(photoSlug(key))}`}
-                            label={`Open ${a.year} at this photo`}
+                            href={`/album/${year}/#photo=${encodeURIComponent(photoSlug(key))}`}
+                            label={`Open ${year} at this photo`}
                           />
                         ))}
                       </Preview>
                     )}
                   </YearRow>
                   <div style={{ paddingLeft: '12px'}}>
-                    {a.description.map((para, index) =>
+                    {(descriptions?.[year] ?? []).map((para, index) =>
                       <div key={index}>
                         {para}
                         <br/><br/>
                       </div>
                     )}
-                    <OpenLink href={`/album/${a.year}/`}>
-                      open {a.year}
+                    <OpenLink href={`/album/${year}/`}>
+                      open {year}
                       {counts && <OpenCounts> · {counts}</OpenCounts>}
                       <OpenArrow aria-hidden="true">→</OpenArrow>
                     </OpenLink>

@@ -55,7 +55,7 @@ encoded, so they are made once, in the new format.
   `preload="none"` plus a poster costs about 120 KB until the tile is on screen. This is the
   main win, and it holds whatever codec is chosen.
 - **The files get smaller.** Measured on the largest served clip
-  (`v2/2022/video/webp/20220911-105347_40.webp`, 16.4 MB, 1000x563, 144 frames, 12 fps, 12 s).
+  (`v2/2022/video/webp/20220101-120000_40.webp`, 16.4 MB, 1000x563, 144 frames, 12 fps, 12 s).
   Its frames were pulled out with sharp and re-encoded:
 
   | encode | size | vs WebP | SSIM vs frames |
@@ -185,7 +185,7 @@ than their source), `--force`, `--dry-run`, and a per-clip summary line with byt
 - Add `mp4` to `SUPPORTED_FILES`.
 - `listAlbum()` lists `${year}/video/400px` alongside `${year}/video/webp`. **If the year has
   any MP4, drop all of its `video/webp` keys.** New names come from the originals
-  (`20220116-1234`) while the old ones carry ffmpeg suffixes (`20220911-105347_40`), so they
+  (`20220116-1234`) while the old ones carry ffmpeg suffixes (`20220101-120000_40`), so they
   cannot be deduplicated by name. Switching per year avoids needing them to match.
 - Add `loadClipManifest(year)`, a copy of `loadManifest()` pointed at `video/manifest.json`,
   with the same cache and the same logging rule (silent on NoSuchKey or ENOENT, logged on

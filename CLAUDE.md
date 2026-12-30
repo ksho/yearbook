@@ -8,9 +8,8 @@ This is a Next.js photo yearbook application that displays annual photo collecti
 
 The whole site sits behind a shared passphrase -- see **Passphrase gate** below.
 
-`README.md` is the public, fork-facing guide; its bucket setup uses a bucket policy where this
-bucket uses ACLs, because S3 turns ACLs off on new buckets. `.env.example` lists every variable:
-add new ones there too.
+The GitHub repo is public. Keep family writing, real photo filenames (each one is a working link)
+and secrets out of it.
 
 ## Development Commands
 
@@ -40,11 +39,11 @@ leading date (`keyDate()` in `lib/photos.ts`), and the rest of the name keeps ea
 traceable to the camera roll. The two pipelines spell the tail differently:
 
 - **Photos** get theirs from the Lightroom export preset: `YYYYMMDD-HHMMSS-NNNN`, where
-  `NNNN` is the camera's file number (`IMG_3640.DNG` -> `20260104-124851-3640.jpg`,
-  `DSCF1382.RAF` -> `20260824-075352-1382.jpg`). Nothing to do by hand. Two harmless oddities
+  `NNNN` is the camera's file number (`IMG_0001.DNG` -> `20260101-120000-0001.jpg`,
+  `DSCF0002.RAF` -> `20260102-120000-0002.jpg`). Nothing to do by hand. Two harmless oddities
   in 2026: Lightroom appends `-2` when two exports collide on the same second and number, and
-  a merged panorama loses its number (`20260620-212400-.jpg`, from
-  `20260620-DSCF3032-Pano.dng`). Both still parse.
+  a merged panorama loses its number (`20260103-120000-.jpg`, from
+  `20260103-DSCF0003-Pano.dng`). Both still parse.
 - **Clips** come off the phone as `IMG_NNNN.mov` and must be renamed by hand before
   `derive-clips`, which skips any name without the date (see **Video clips** below).
   The form is `YYYYMMDD-HHMMSS-IMG_NNNN.mov`, chosen with Karl in December 2026: the capture
@@ -221,8 +220,8 @@ until a new source is added. Where the sources came from:
   manifest has an `animated` entry.
 - **2020**: the 15 `.mov`/`.mp4` originals were already at the top of `video/`.
 - **2022**: the 52 originals from `~/Pictures/PicturesSrc/yearbook assets/full res video/2022/`,
-  with the clip exported as `20221222-204322` renamed to `20220305-204322`, its QuickTime date,
-  and `20221210-114320`, never on the site, left out. A 53rd, `20220206-170923`, was added
+  with the clip exported as `20221222-204322` renamed to its QuickTime date, 5 March 2022,
+  and `20221210-114320`, never on the site, left out. A 53rd, from 6 February 2022, was added
   later in December 2026 from a raw file found at the bucket root (see **Video clips**).
 - **2025**: the four trimmed `.mov` files. The untrimmed camera files are in
   `2025/video/originals/`, which the script never reads.
@@ -485,7 +484,7 @@ What a rate limiter would actually protect is the Vercel invoice, if someone ham
 
 **Home Page** (`pages/index.tsx`):
 - Landing page listing all years with descriptions
-- Each year and its description is hardcoded in the `ALBUMS` array in `content/albums.ts`, kept apart from the page so a fork replaces one file
+- The years are the `YEARS` array in the page. The words under each one are not in the code: `loadDescriptions()` in `lib/photos.ts` reads them at request time from the private `v2/descriptions.md` (see **Album descriptions**)
 - Links to individual album pages at `/album/[year]`
 - Previews each year as a filmstrip (8 tiles, 100x72) or a micro grid (72 tiles, 34x24, the
   default). The strip loads the 200px tier. The grid loads the 120px tier, which exists for
@@ -494,6 +493,17 @@ What a rate limiter would actually protect is the Vercel invoice, if someone ham
 - Both previews sample stills only. They filter out every key under `/video/`. Before the MP4s, one
   sampled clip would have loaded its whole 5-8 MB animation into a 34px tile. Clips now have
   posters, so bringing them back is possible but not done
+
+**Album descriptions** (`v2/descriptions.md`, private):
+- One Markdown file: a `## 2025` heading per year, then paragraphs separated by blank lines. Nothing else in it is treated as Markdown. Parsed by `lib/descriptions.ts`
+- They used to be an array in `pages/index.tsx`, which put every word in a JavaScript bundle under `/_next/static`, and the gate lets that path through: anyone could read them without the passphrase. So never write anything private into a component, even on a gated page. Return it from `getServerSideProps`, whose data the gate does cover
+- The page only sends the years in `YEARS`, so next year's words can go up before it launches
+- If the file cannot be read, the page still renders with its years and photos and no words, and the Vercel logs say `album descriptions could not be read`. The app's key needs `s3:GetObject` on `v2/descriptions.md`
+- The master copy sits next to the year folders, which is also where a local preview reads it. After an edit, upload it with no ACL, so it stays private. It shows within five minutes, with no deploy:
+
+```bash
+aws s3 cp "/Users/karlshouler/Pictures/PicturesSrc/new yearbook/descriptions.md" s3://yearbook-assets/v2/descriptions.md --profile default
+```
 
 **Album Page** (`pages/album/[aid].tsx`):
 - Dynamic route for viewing photos/videos from a specific year
@@ -567,9 +577,9 @@ list. Each control only shows when the album has something to choose between.
 The app fetches image lists from S3 using AWS SDK v3 in `getServerSideProps`:
 - Requires environment variables: `AWS_S3_ACCESS_KEY`, `AWS_S3_SECRET`
 - That key needs `s3:ListBucket` for the listings and `s3:GetObject` for the manifests, which
-  are the one private object type in the bucket. A manifest the key cannot read is logged and
+  are private, and on `v2/descriptions.md`, which is too. A manifest the key cannot read is logged and
   the album falls back to unsized single images; only a missing one (`NoSuchKey`) is silent
-- Bucket: `yearbook-assets` in `us-east-1`, unless `AWS_S3_BUCKET` / `AWS_S3_REGION` say otherwise
+- Bucket: `yearbook-assets`
 - Supported formats: jpg, gif, webp, mp4. AVIF never appears in a listing -- the 200px tier the album lists is WebP only -- and is only ever reached through the srcset
 
 **Everything is read through a key prefix, currently `v2/`.** `KEY_PREFIX` in
@@ -578,7 +588,7 @@ paths for listings and manifests in `lib/photos.ts`, and `tierUrl()` in `lib/res
 builds every tier URL. Nothing else should construct an asset path by hand.
 
 The prefix exists because the current Lightroom preset renames files: 2014 through 2022 came
-back as `20160101-010156-2936.webp` where the old layout holds `20160101-010156.jpg`. Uploading
+back as `20160101-120000-0001.webp` where the old layout holds `20160101-120000.jpg`. Uploading
 into the old paths would have listed every photo in those years twice. Under `v2/` nothing
 was overwritten.
 
@@ -601,8 +611,6 @@ clean prefix it never fires; it is there so a stray old file can never bring a d
 
 | Variable | What it does |
 |---|---|
-| `AWS_S3_BUCKET` | Overrides the bucket. For forks; unset in production |
-| `AWS_S3_REGION` | Overrides the bucket's region. For forks; unset in production |
 | `NEXT_PUBLIC_ASSET_PREFIX` | Overrides `KEY_PREFIX`. Set it to empty for the old root layout or a local preview |
 | `NEXT_PUBLIC_ASSET_HOST` | Overrides the CDN host. May include a scheme (`http://127.0.0.1:8081`), which a local preview needs |
 | `YEARBOOK_MANIFEST_DIR` | Read listings and manifests from this local folder instead of S3. Local preview only |
@@ -721,9 +729,8 @@ policy now blocks them; their ACLs were never changed, and do not need to be. Si
 are copies. The seventh, `2022/video/20220206-1234.MOV` (491 MB), matched nothing local, so
 in December 2026 it was copied down, by exempting the admin user from the policy for the copy
 and then restoring it. It was not a longer take of a served clip: it is a separate 37.7 s
-recording from 17:09:23 on 6 February 2022, starting just after the clip `20220206-170902`
-ends, and had never been on the site. It is now 2022's 53rd clip, as
-`2022/video/20220206-170923.MOV`.
+recording from later the same afternoon, starting just after another clip from 6 February 2022
+ends, and had never been on the site. It is now 2022's 53rd clip.
 
 **What is outstanding**
 
@@ -748,7 +755,8 @@ ends, and had never been on the site. It is now 2022's 53rd clip, as
 
 ## Adding a New Year
 
-1. Add the year to the `ALBUMS` array in `content/albums.ts`, with its description paragraphs
+1. Add the year to `YEARS` in `pages/index.tsx`, and its paragraphs to the private
+   `descriptions.md` (see **Album descriptions**)
 2. Export the originals to `~/Pictures/PicturesSrc/new yearbook/{year}/originals/`
 3. Generate the ladder, preview if you like, and upload to `v2/{year}/` -- the three steps in
    **Asset Management**

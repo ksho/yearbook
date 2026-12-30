@@ -2,16 +2,17 @@ import { GetObjectCommand, S3Client, paginateListObjectsV2 } from '@aws-sdk/clie
 import { getCache, waitUntil } from '@vercel/functions'
 
 import { prefixed } from '../AssetConfig'
+import { Descriptions, parseDescriptions } from './descriptions'
 import { AlbumManifest, ClipManifest } from './responsive'
 
 // Shared S3 access + filename parsing. Both the album page and the home page
 // preview strips read through here so there is one definition of "what is in a year".
 
 const SUPPORTED_FILES = ['jpg', 'gif', 'webp', 'mp4']
-const BUCKET = process.env.AWS_S3_BUCKET || 'yearbook-assets'
+const BUCKET = 'yearbook-assets'
 
 const s3 = new S3Client({
-  region: process.env.AWS_S3_REGION || 'us-east-1',
+  region: 'us-east-1',
   credentials: {
     accessKeyId: process.env.AWS_S3_ACCESS_KEY as string,
     secretAccessKey: process.env.AWS_S3_SECRET as string,
@@ -126,6 +127,25 @@ function isMissingManifest(error: unknown): boolean {
   return name === 'NoSuchKey' || code === 'ENOENT'
 }
 
+// Reads one private file with the app's own key. Nothing it returns has a public URL, so it
+// only reaches a visitor through a page the gate has already let them into.
+//
+// Local escape hatch: point YEARBOOK_MANIFEST_DIR at the folder derive-sizes.mjs wrote and it
+// comes off disk instead of S3, so a year can be checked before 1.4 GB of tiers go up. Unset
+// in production, where S3 is the only source.
+async function readPrivate(path: string): Promise<string> {
+  const key = prefixed(path)
+  const localDir = process.env.YEARBOOK_MANIFEST_DIR
+
+  if (localDir) {
+    const { readFile } = await import('node:fs/promises')
+    return readFile(`${localDir}/${key}`, 'utf8')
+  }
+
+  const response = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: key }))
+  return (await response.Body?.transformToString()) ?? ''
+}
+
 // Reads one private per-year JSON sidecar, `{year}/{path}`, through the same cache and with
 // the same failure rule as every other: missing is silent, anything else is logged.
 async function loadSidecar<T>(year: string, path: string, label: string): Promise<T | null> {
@@ -136,22 +156,10 @@ async function loadSidecar<T>(year: string, path: string, label: string): Promis
   }
 
   let manifest: T | null = null
-  const key = prefixed(`${year}/${path}`)
-
-  // Local escape hatch: point YEARBOOK_MANIFEST_DIR at the folder derive-sizes.mjs wrote
-  // and the album reads the manifest off disk instead of S3, so a year can be checked
-  // before 1.4 GB of tiers go up. Unset in production, where S3 is the only source.
-  const localDir = process.env.YEARBOOK_MANIFEST_DIR
 
   try {
-    if (localDir) {
-      const { readFile } = await import('node:fs/promises')
-      manifest = JSON.parse(await readFile(`${localDir}/${key}`, 'utf8')) as T
-    } else {
-      const response = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: key }))
-      const body = await response.Body?.transformToString()
-      if (body) manifest = JSON.parse(body) as T
-    }
+    const body = await readPrivate(cacheKey)
+    if (body) manifest = JSON.parse(body) as T
   } catch (error) {
     // Anything else still degrades to the old rendering rather than taking the album down --
     // but it is logged, because unlike a missing manifest it is never the normal state.
@@ -180,6 +188,27 @@ export function loadManifest(year: string): Promise<AlbumManifest | null> {
 // which then render the old way, as a single <img>.
 export function loadClipManifest(year: string): Promise<ClipManifest | null> {
   return loadSidecar<ClipManifest>(year, 'video/manifest.json', 'clip manifest')
+}
+
+let descriptions: { at: number; byYear: Descriptions } | null = null
+
+// The words under each year on the home page. They live in a private file rather than in the
+// code because a page's code is public: the gate lets /_next/static through, so text written
+// into a component can be read there by anyone, passphrase or not.
+//
+// Unlike a manifest, this file is always meant to be there, so a missing one is logged too. A
+// failed read is not cached. It keeps the last copy this instance had, or shows the years and
+// photos with no words, and the next visit tries again.
+export async function loadDescriptions(): Promise<Descriptions> {
+  if (descriptions && Date.now() - descriptions.at < CACHE_TTL_MS) return descriptions.byYear
+
+  try {
+    descriptions = { at: Date.now(), byYear: parseDescriptions(await readPrivate('descriptions.md')) }
+  } catch (error) {
+    console.error('album descriptions could not be read:', error)
+  }
+
+  return descriptions?.byYear ?? {}
 }
 
 // Sorts by filename only -- keys are timestamp-prefixed, so this is chronological.
