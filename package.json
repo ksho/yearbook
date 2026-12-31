@@ -16,6 +16,7 @@
     "eslint-config-prettier": "^8.5.0",
     "exifreader": "^4.55.1",
     "next": "^16.4.6",
+    "posthog-js": "^1.469.0",
     "prettier": "^2.6.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
