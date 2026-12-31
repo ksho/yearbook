@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1095.0",
+    "@vercel/analytics": "^2.0.1",
     "@vercel/functions": "^4.0.1",
     "eslint-config-prettier": "^8.5.0",
     "exifreader": "^4.55.1",
