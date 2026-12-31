@@ -489,8 +489,11 @@ December 2026.
 - **Hobby plan limits:** one month of history, and 50,000 events a month, after which counting
   pauses.
 - **`/enter` counts as a page**, so filter it out to see who got in.
-- **`proxy.ts` needs no exception for the script.** Vercel answers `/_vercel/*` before the proxy
-  runs. Under `next start` on a laptop nothing answers it, so the console shows an error there.
+- **`proxy.ts` needs no exception for the script.** Vercel serves it from a random-looking path set
+  at build time, such as `/302ad64e0c0c97ac/script.js`, and posts counts to `/view` beside it. It
+  answers both before the proxy runs: checked signed out on a preview deployment, where a made-up
+  path of the same shape does go to the gate. Under `next start` on a laptop nothing serves the
+  script, so the console shows an error there.
 
 PostHog was built first and swapped for this before it shipped (commit `af3e0c6`). It remembers a
 browser between days and keeps years of history, so it is the one to go back to if those matter.
