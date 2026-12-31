@@ -24,6 +24,7 @@ export const APPROVED_TAGS: string[] = [
   'bridge',
   'broad street',
   'central park',
+  'christmas',
   'cocktail',
   'coffee',
   'concert',
