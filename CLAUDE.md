@@ -473,35 +473,6 @@ What a rate limiter would actually protect is the Vercel invoice, if someone ham
 
 `public/robots.txt` and the `X-Robots-Tag` header in `next.config.js` keep crawlers out from here on. Neither removes anything already sitting in a search index -- that needs Search Console's removal tool.
 
-## Visitor counts (PostHog)
-
-`instrumentation-client.ts` counts page views and page leaves with PostHog, and nothing else.
-Next runs it in the browser on every page load. Added in December 2026.
-
-| Var | What it is |
-|---|---|
-| `NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN` | The PostHog project's token. Public by design |
-| `NEXT_PUBLIC_POSTHOG_HOST` | `https://us.i.posthog.com` |
-
-- **Set both in Vercel for Production only.** With either unset nothing loads, which keeps local
-  work and preview deployments out of the counts. They are inlined at build time, so a change
-  needs a redeploy.
-- **Nothing that could carry a photo's filename is sent**, since unguessable filenames are all
-  that keep the public photos private (see **What the gate does not cover**). That is why
-  autocapture, session replay, heatmaps and web vitals are off, and why URLs lose their `#photo=`.
-  Think about this before turning any of them on, or before adding an event about a photo. They
-  are off in code, and the SDK never fetches PostHog's remote settings, so its dashboard cannot
-  turn them on.
-- **`/enter` counts as a page.** Someone who only reaches the passphrase page is a visitor too,
-  so to count who got in, filter to paths other than `/enter`. Signing in from there is one more
-  page view for the page it opens, not a second visitor.
-- **A visitor is a browser, not a person.** One person on a phone and a laptop is two, an ad
-  blocker can hide someone entirely, and Safari can forget a visitor after a week away.
-- **Testing it with Playwright needs `--user-agent` as a launch argument**, plus
-  `--disable-blink-features=AutomationControlled`. PostHog drops events from anything that looks
-  like a bot, and an override on the browser context is lost as a page unloads, so the page
-  views arrive and the `$pageleave` does not.
-
 ## Architecture
 
 ### Page Structure
